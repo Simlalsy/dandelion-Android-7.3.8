@@ -41,7 +41,7 @@ layout() {
         [ -e "$path" ] || [ -L "$path" ] || continue
         case "$path" in
             "$C"|"$G/functions/acm.usb0"|"$G/functions/acm.usb1"|"$C/acm.usb0"|"$C/acm.usb1") continue ;;
-            "$F") [ "$created" = 1 ] && continue ;;
+            "$F") continue ;;
             "$L") [ "$linked" = 1 ] && points "$L" "$F" && continue ;;
             "$C"/*) [ -L "$path" ] || continue ;;
         esac

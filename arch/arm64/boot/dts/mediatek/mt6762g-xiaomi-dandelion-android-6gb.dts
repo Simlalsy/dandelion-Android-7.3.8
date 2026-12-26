@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0
+//
+// T201 6GB adaptation candidate for Xiaomi Redmi 9A (dandelion).
+// Overlays the upstream Android DTS after 0001; do not change the 2GB baseline.
+//
+// 1. memory@40000000: size 0x1_80000000 (6 GiB at 0x40000000..0x1bfffffff),
+//    matching the real unit's runtime DTS (runtime-152.dts:1747) and MemTotal.
+// 2. reserved-memory: keep every reservation inherited from
+//    mt6762g-xiaomi-dandelion-android.dts. Add the dynamic reservations found
+//    in runtime-152.dts and in the vendor MT6765 DTB carried in the existing
+//    boot-v2 image. They only allocate below 0xd0000000; none consumes the
+//    added high memory above 0x100000000.
+
+/dts-v1/;
+
+#include "mt6762g-xiaomi-dandelion-android.dts"
+
+/ {
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x00 0x40000000 0x01 0x80000000>;
+	};
+
+	reserved-memory {
+		/* runtime-152.dts: soter-shared-mem (stock TEE shared memory). */
+		soter-shared-mem {
+			compatible = "microtrust,shared_mem";
+			no-map;
+			size = <0x00 0x600000>;
+			alignment = <0x00 0x200000>;
+			alloc-ranges = <0x00 0x40000000 0x00 0x50000000>;
+		};
+
+		/*
+		 * Vendor MT6765 DTB in the existing boot-v2 image: reservations
+		 * made for preloader/co-processor firmware. consys-reserve-memory
+		 * and wifi-reserve-memory are already defined identically upstream.
+		 */
+		reserve-memory-sspm_share {
+			compatible = "mediatek,reserve-memory-sspm_share";
+			no-map;
+			status = "okay";
+			size = <0x00 0x110000>;
+			alignment = <0x00 0x10000>;
+			alloc-ranges = <0x00 0x40000000 0x00 0x60000000>;
+		};
+
+		reserve-memory-scp_share {
+			compatible = "mediatek,reserve-memory-scp_share";
+			no-map;
+			status = "okay";
+			size = <0x00 0x300000>;
+			alignment = <0x00 0x1000000>;
+			alloc-ranges = <0x00 0x40000000 0x00 0x50000000>;
+		};
+
+		ion-carveout-heap {
+			compatible = "mediatek,ion-carveout-heap";
+			no-map;
+			status = "okay";
+			size = <0x00 0x5000>;
+			alignment = <0x00 0x1000>;
+			alloc-ranges = <0x00 0xc0000000 0x00 0x10000000>;
+		};
+	};
+};

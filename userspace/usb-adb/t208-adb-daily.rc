@@ -1,0 +1,10 @@
+service vendor.t208adb /system/bin/sh /vendor/bin/t208-adb.sh trial
+    user root
+    group root system shell log
+    class late_start
+    disabled
+    oneshot
+    stdio_to_kmsg
+
+on early-boot
+    start vendor.t208adb

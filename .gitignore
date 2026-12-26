@@ -193,3 +193,7 @@ sphinx_*/
 
 # bc language scripts (not LLVM bitcode)
 !kernel/time/timeconst.bc
+
+# Firmware required by CONFIG_EXTRA_FIRMWARE must be tracked despite generic *.bin ignore
+!firmware/*.bin
+!firmware/*.fw

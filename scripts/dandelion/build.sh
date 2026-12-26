@@ -9,9 +9,7 @@ JOBS="${JOBS:-$(nproc)}"
 VER="${KBUILD_BUILD_VERSION:-216}"
 
 mkdir -p "$OUT"
-if [ ! -f "$OUT/.config" ]; then
-    cp "$REPO/configs/dandelion-7.3.8.config" "$OUT/.config"
-fi
+cp "$REPO/configs/dandelion-7.3.8.config" "$OUT/.config"
 
 # Keep embedded FDT identical to canonical DTS before compiling
 python3 "$REPO/scripts/dandelion/sync_fdt.py"
@@ -19,7 +17,7 @@ python3 "$REPO/scripts/dandelion/sync_fdt.py" --check
 
 make -C "$REPO" O="$OUT" ARCH=arm64 LLVM=1 KBUILD_BUILD_VERSION="$VER" olddefconfig
 make -C "$REPO" O="$OUT" ARCH=arm64 LLVM=1 KBUILD_BUILD_VERSION="$VER" -j"$JOBS" \
-    Image modules mt6765-redmi-dandelion.dtb
+    Image modules arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dtb
 
 # GPU DDK module ABI invariants (must match lockdep DDK pvrsrvkm.ko / pvr7_compat.ko)
 rel="$(cat "$OUT/include/config/kernel.release")"

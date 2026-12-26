@@ -197,3 +197,4 @@ sphinx_*/
 # Firmware required by CONFIG_EXTRA_FIRMWARE must be tracked despite generic *.bin ignore
 !firmware/*.bin
 !firmware/*.fw
+!*.S

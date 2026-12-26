@@ -1216,6 +1216,8 @@
 
 				keys {
 					compatible = "mediatek,mt6357-keys";
+					power-off-time-sec = < 0x00 >;
+					mediatek,long-press-mode = < 0x01 >;
 
 					key-power {
 						linux,keycodes = < 0x74 >;
@@ -1717,7 +1719,7 @@
 				reg = < 0x6b >;
 				status = "okay";
 				monitored-battery = < 0x22 >;
-				input-voltage-limit-microvolt = < 0x4630c0 >;
+				input-voltage-limit-microvolt = < 0x401640 >;
 				input-current-limit-microamp = < 0x7a120 >;
 				ti,no-battery-psy;
 				ti,watchdog-timeout-ms = < 0x0 >;

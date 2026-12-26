@@ -30,13 +30,16 @@ for sym in CONFIG_LOCKDEP=y CONFIG_PROVE_LOCKING=y CONFIG_PREEMPTION=y CONFIG_SM
 done
 grep -q '^# CONFIG_MODVERSIONS is not set$' "$OUT/.config" || { echo "CONFIG_MODVERSIONS must stay off"; exit 1; }
 
-# Verify embedded DTB is byte-exact inside uncompressed kernel Image
-DTB_FILE="$OUT/arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dtb"
-python3 - "$OUT/arch/arm64/kernel/Image" "$DTB_FILE" <<'PY'
-import hashlib, sys
+# Verify the exact embedded bringup_board_dtb byte array is inside uncompressed kernel Image.
+# (Kernel kbuild dtbs target compiles with -@ when CONFIG_OF_OVERLAY=y, which appends __symbols__;
+# sync_fdt.py writes the canonical blob embedded by bringup_fdt_override.c.)
+python3 - "$OUT/arch/arm64/kernel/Image" "$REPO/drivers/misc/bringup_fdt_blob.h" <<'PY'
+import hashlib, re, sys
 img = open(sys.argv[1], 'rb').read()
-dtb = open(sys.argv[2], 'rb').read()
+hdr = open(sys.argv[2], encoding='utf-8').read()
+arr = hdr[hdr.index('{'):hdr.rindex('}')]
+dtb = bytes(int(x, 16) for x in re.findall(r'0x([0-9a-f]{2})', arr))
 assert img[56:60] == b'ARMd', 'not an arm64 Image'
-assert dtb in img, 'canonical DTB not embedded in Image!'
-print(f"IMAGE_DTB_OK image_bytes={len(img)} dtb_bytes={len(dtb)} dtb_sha256={hashlib.sha256(dtb).hexdigest()}")
+assert dtb[:4] == b'\xd0\x0d\xfe\xed' and dtb in img, 'embedded bringup_board_dtb not byte-exact inside Image!'
+print(f"IMAGE_DTB_OK image_bytes={len(img)} embedded_dtb_bytes={len(dtb)} dtb_sha256={hashlib.sha256(dtb).hexdigest()}")
 PY

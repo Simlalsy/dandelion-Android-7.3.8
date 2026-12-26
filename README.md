@@ -69,6 +69,13 @@ python3 scripts/dandelion/verify_boot.py <输出boot.img> --baseline <基线boot
 - `userspace/usb-adb/`：加固版 USB FunctionFS ADB 守护脚本 `t208-adb.sh`（替换 `/vendor/etc/init` 下的同名脚本即可持续提供 USB ADB，失败自动回退双 ACM 并退避重试，永不永久退出；配套非特权 bash mock 测试 `test_resilient.bash` 覆盖 9 种异常场景）。
 - `userspace/bt/`：蓝牙 HCI user-channel 双向通信与 MAC 写入回读测试器 `bt_hci_user_test.c`（无 libc 纯 syscall 静态编译）。
 
+
+## 当前对齐进度备注（#216）
+
+- **PMIC 8 秒长按电源键硬件复位**：已开启 `CONFIG_KEYBOARD_MTK_PMIC=y`，并在 PMIC `keys` 节点配置 `power-off-time-sec = <0>`（MT6357 `TOP_RST_MISC` 编码 `0` 对应 8 秒，与原厂 4.19 `KPD_PMIC_LPRST_TD` 默认一致）、`mediatek,long-press-mode = <1>`（仅电源键单键触发）。内核死锁时 PMIC 硬件直接拉复位，不依赖 Linux 软件状态。
+- **充电器 BQ25601 输入电压 DPM 修正**：`charger@6b` 的 `input-voltage-limit-microvolt` 从 4.6V（`<0x4630c0>`）改为 4.2V（`<0x401640>`），避免默认 4.6V VINDPM 高于电脑 USB 线 4.58V 工作电压而限制充电功率。
+- `userspace/wifi/` 与 `userspace/gps/` 分别存放基于 nl80211 的 Wi-Fi 射频扫描器和 GPS `/dev/stpgps` NMEA 读取测试器（仓库内附编译脚本 `build_*.sh`）。
+
 ## 安全注意事项
 
 1. 任何时候**只写 `boot` 分区（`/dev/block/mmcblk0p33`）与 userdata 测试文件**；绝不写 `preloader`、GPT、`LK`（`lk`/`lk2`）、`boot0`/`boot1` 或 `tee`。

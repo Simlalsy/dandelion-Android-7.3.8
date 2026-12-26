@@ -7,6 +7,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${1:-/root/src/dandelion-repo-out}"
 JOBS="${JOBS:-$(nproc)}"
 VER="${KBUILD_BUILD_VERSION:-216}"
+KREL="${KBUILD_KERNELRELEASE:-7.3.8-userxd+}"
 
 mkdir -p "$OUT"
 cp "$REPO/configs/dandelion-7.3.8.config" "$OUT/.config"
@@ -15,9 +16,9 @@ cp "$REPO/configs/dandelion-7.3.8.config" "$OUT/.config"
 python3 "$REPO/scripts/dandelion/sync_fdt.py"
 python3 "$REPO/scripts/dandelion/sync_fdt.py" --check
 
-make -C "$REPO" O="$OUT" ARCH=arm64 LLVM=1 KBUILD_BUILD_VERSION="$VER" olddefconfig
+make -C "$REPO" O="$OUT" ARCH=arm64 LLVM=1 KBUILD_BUILD_VERSION="$VER" olddefconfig KERNELRELEASE="$KREL"
 make -C "$REPO" O="$OUT" ARCH=arm64 LLVM=1 KBUILD_BUILD_VERSION="$VER" -j"$JOBS" \
-    Image modules dtbs
+    Image modules dtbs KERNELRELEASE="$KREL"
 
 # GPU DDK module ABI invariants (must match lockdep DDK pvrsrvkm.ko / pvr7_compat.ko)
 rel="$(cat "$OUT/include/config/kernel.release")"
@@ -31,7 +32,7 @@ grep -q '^# CONFIG_MODVERSIONS is not set$' "$OUT/.config" || { echo "CONFIG_MOD
 # Verify the exact embedded bringup_board_dtb byte array is inside uncompressed kernel Image.
 # (Kernel kbuild dtbs target compiles with -@ when CONFIG_OF_OVERLAY=y, which appends __symbols__;
 # sync_fdt.py writes the canonical blob embedded by bringup_fdt_override.c.)
-python3 - "$OUT/arch/arm64/kernel/Image" "$REPO/drivers/misc/bringup_fdt_blob.h" <<'PY'
+python3 - "$OUT/arch/arm64/boot/Image" "$REPO/drivers/misc/bringup_fdt_blob.h" <<'PY'
 import hashlib, re, sys
 img = open(sys.argv[1], 'rb').read()
 hdr = open(sys.argv[2], encoding='utf-8').read()

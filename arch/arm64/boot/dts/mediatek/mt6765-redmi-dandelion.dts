@@ -2520,10 +2520,6 @@
 			opp-microvolt = < 0x124f80 >;
 		};
 
-		opp-2300000000 {
-			opp-hz = < 0x00 0x89173700 >;
-			opp-microvolt = < 0x124f80 >;
-		};
 	};
 
 	opp-table-cluster1 {
@@ -2571,10 +2567,6 @@
 			opp-microvolt = < 0x124f80 >;
 		};
 
-		opp-1800000000 {
-			opp-hz = < 0x00 0x6b49d200 >;
-			opp-microvolt = < 0x124f80 >;
-		};
 	};
 
 	firmware {

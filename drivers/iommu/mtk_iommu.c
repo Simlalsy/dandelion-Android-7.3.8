@@ -1441,6 +1441,19 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 	data->dev = dev;
 	data->plat_data = of_device_get_match_data(dev);
 
+	/*
+	 * MT6765 LK passes swiotlb=force on the kernel command line. The
+	 * arm-v7s page-table code maps its own tables through this m4u device
+	 * with dma_map_single() and rejects any dma address != phys, while
+	 * forced SWIOTLB bouncing returns exactly such a different address.
+	 * Opt only the m4u provider device out of SWIOTLB, as the vendor GPU
+	 * driver already does for its own device. Consumer devices keep the
+	 * global swiotlb=force setting, and the non-coherent page-table walks
+	 * keep their explicit cache maintenance.
+	 */
+	if (data->plat_data->m4u_plat == M4U_MT6765)
+		dev->dma_io_tlb_mem = NULL;
+
 	/* Protect memory. HW will access here while translation fault.*/
 	protect = devm_kcalloc(dev, 2, MTK_PROTECT_PA_ALIGN, GFP_KERNEL);
 	if (!protect)

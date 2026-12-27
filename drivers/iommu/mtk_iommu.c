@@ -1111,6 +1111,31 @@ static struct iommu_group *mtk_iommu_device_group(struct device *dev)
 	return group;
 }
 
+/*
+ * MT6765: an absent or empty "mediatek,mt6765-iommu-ports" property keeps every
+ * consumer on its existing direct-DMA path. Only listed ports, in the
+ * MTK_M4U_ID(larb, port) encoding used by the iommus and m4u DT bindings, are
+ * allowed to attach to an M4U domain. Other MediaTek IOMMU variants are unchanged.
+ */
+static bool mtk_iommu_mt6765_port_allowed(struct device_node *np, u32 id)
+{
+	const char *prop = "mediatek,mt6765-iommu-ports";
+	u32 allowed;
+	int i, count;
+
+	if (!of_device_is_compatible(np, "mediatek,mt6765-m4u"))
+		return true;
+
+	count = of_property_count_u32_elems(np, prop);
+	for (i = 0; i < count; i++) {
+		if (of_property_read_u32_index(np, prop, i, &allowed))
+			return false;
+		if (allowed == id)
+			return true;
+	}
+	return false;
+}
+
 static int mtk_iommu_of_xlate(struct device *dev,
 			      const struct of_phandle_args *args)
 {
@@ -1120,6 +1145,12 @@ static int mtk_iommu_of_xlate(struct device *dev,
 		dev_err(dev, "invalid #iommu-cells(%d) property for IOMMU\n",
 			args->args_count);
 		return -EINVAL;
+	}
+
+	if (!mtk_iommu_mt6765_port_allowed(args->np, args->args[0])) {
+		dev_info(dev, "M4U port %#x is not listed for translation; keeping direct DMA\n",
+			 args->args[0]);
+		return -ENODEV;
 	}
 
 	if (!dev_iommu_priv_get(dev)) {

@@ -520,7 +520,7 @@
 			phandle = < 0x15 >;
 		};
 
-		clock-controller@10000000 {
+		i3cam_topckgen: clock-controller@10000000 {
 			compatible = "mediatek,mt6765-topckgen\0syscon";
 			reg = < 0x00 0x10000000 0x00 0x1000 >;
 			#clock-cells = < 0x01 >;
@@ -540,7 +540,7 @@
 			reg = < 0x00 0x10003000 0x00 0x1000 >;
 		};
 
-		pin-controller@10005000 {
+		i3cam_pio: pin-controller@10005000 {
 			compatible = "mediatek,mt6765-pinctrl";
 			reg = < 0x00 0x10005000 0x00 0x1000 0x00 0x10002c00 0x00 0x200 0x00 0x10002800 0x00 0x200 0x00 0x10002a00 0x00 0x200 0x00 0x10002000 0x00 0x200 0x00 0x10002200 0x00 0x200 0x00 0x10002400 0x00 0x200 0x00 0x10002600 0x00 0x200 0x00 0x1000b000 0x00 0x1000 >;
 			reg-names = "iocfg0\0iocfg1\0iocfg2\0iocfg3\0iocfg4\0iocfg5\0iocfg6\0iocfg7\0eint";
@@ -827,7 +827,7 @@
 			compatible = "mediatek,mt6765-scpsys\0syscon\0simple-mfd";
 			reg = < 0x00 0x10006000 0x00 0x1000 >;
 
-			power-controller {
+			i3cam_spm: power-controller {
 				compatible = "mediatek,mt6765-power-controller";
 				access-controllers = < 0x1d >;
 				#address-cells = < 0x01 >;
@@ -1475,13 +1475,29 @@
 			pinctrl-0 = < 0x204 >;
 			clock-frequency = < 0x61a80 >;
 
-			camera_main@20 {
-				compatible = "mediatek,camera_main";
+			i3cam_hi1337: camera_main@20 {
+				compatible = "hynix,hi1337";
 				reg = < 0x20 >;
 				avdd-supply = < 0x200 >;
 				dvdd-supply = < 0x201 >;
 				dovdd-supply = < 0x202 >;
+				clocks = < &i3cam_topckgen 102 >, < &i3cam_camsys 3 >;
+				clock-names = "mclk", "camtg";
+				power-domains = < &i3cam_spm 9 >;
+				reset-gpios = < &i3cam_pio 101 0 >;
+				pinctrl-names = "mclk-on", "mclk-off";
+				pinctrl-0 = < &i3cam_mclk_on >;
+				pinctrl-1 = < &i3cam_mclk_off >;
 				status = "okay";
+
+				port {
+					i3cam_sensor_ep: endpoint {
+						remote-endpoint = < &i3cam_seninf_ep >;
+						bus-type = < 4 >;
+						clock-lanes = < 2 >;
+						data-lanes = < 1 3 0 4 >;
+					};
+				};
 			};
 
 			camera_main_af@c {
@@ -2119,7 +2135,7 @@
 			status = "disabled";
 		};
 
-		clock-controller@1a000000 {
+		i3cam_camsys: clock-controller@1a000000 {
 			compatible = "mediatek,mt6765-camsys\0syscon";
 			reg = < 0x00 0x1a000000 0x00 0x1000 >;
 			#clock-cells = < 0x01 >;
@@ -2138,7 +2154,7 @@
 			phandle = < 0x2c >;
 		};
 
-		seninf@1a040000 {
+		i3cam_seninf: seninf@1a040000 {
 			compatible = "mediatek,mt6765-seninf";
 			reg = < 0x00 0x1a040000 0x00 0x8000 >;
 			clocks = < 0x20 0x04 0x0d 0x7a >;
@@ -2156,6 +2172,13 @@
 
 				port@0 {
 					reg = < 0x00 >;
+
+					i3cam_seninf_ep: endpoint {
+						remote-endpoint = < &i3cam_sensor_ep >;
+						bus-type = < 4 >;
+						clock-lanes = < 2 >;
+						data-lanes = < 1 3 0 4 >;
+					};
 				};
 
 				port@1 {
@@ -2622,5 +2645,19 @@
 		max-flash-timeout-ms = < 0xc8 >;
 		phandle = < 0x206 >;
 		status = "okay";
+	};
+};
+
+&i3cam_pio {
+	i3cam_mclk_on: camera-pins-cam0-mclk-on {
+		pins-mclk {
+			pinmux = <0x6301>;
+		};
+	};
+
+	i3cam_mclk_off: camera-pins-cam0-mclk-off {
+		pins-mclk {
+			pinmux = <0x6300>;
+		};
 	};
 };

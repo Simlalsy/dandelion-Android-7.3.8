@@ -128,6 +128,7 @@
 
 #define BQ256XX_PG_STAT_MASK		BIT(2)
 #define BQ256XX_WDT_FAULT_MASK		BIT(7)
+#define BQ256XX_BOOST_FAULT_MASK	BIT(6)
 #define BQ256XX_CHRG_FAULT_MASK		GENMASK(5, 4)
 #define BQ256XX_CHRG_FAULT_NORMAL	0
 #define BQ256XX_CHRG_FAULT_INPUT	BIT(4)
@@ -179,6 +180,7 @@ struct bq256xx_init_data {
  * @online: PG status according to BQ256XX_CHARGER_STATUS_0
  *
  * @wdt_fault: watchdog fault according to BQ256XX_CHARGER_STATUS_1
+ * @boost_fault: boost fault according to BQ256XX_CHARGER_STATUS_1
  * @bat_fault: battery fault according to BQ256XX_CHARGER_STATUS_1
  * @chrg_fault: charging fault according to BQ256XX_CHARGER_STATUS_1
  * @ntc_fault: TS fault according to BQ256XX_CHARGER_STATUS_1
@@ -189,6 +191,7 @@ struct bq256xx_state {
 	bool online;
 
 	u8 wdt_fault;
+	u8 boost_fault;
 	u8 bat_fault;
 	u8 chrg_fault;
 	u8 ntc_fault;
@@ -442,6 +445,7 @@ static int bq256xx_get_state(struct bq256xx_device *bq,
 	state->online = charger_status_0 & BQ256XX_PG_STAT_MASK;
 
 	state->wdt_fault = charger_status_1 & BQ256XX_WDT_FAULT_MASK;
+	state->boost_fault = charger_status_1 & BQ256XX_BOOST_FAULT_MASK;
 	state->bat_fault = charger_status_1 & BQ256XX_BAT_FAULT_MASK;
 	state->chrg_fault = charger_status_1 & BQ256XX_CHRG_FAULT_MASK;
 	state->ntc_fault = charger_status_1 & BQ256XX_NTC_FAULT_MASK;
@@ -1014,7 +1018,7 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 				POWER_SUPPLY_HEALTH_WATCHDOG_TIMER_EXPIRE;
 		} else if (state.bat_fault) {
 			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
-		} else {
+		} else if (state.chrg_fault != BQ256XX_CHRG_FAULT_NORMAL) {
 			switch (state.chrg_fault) {
 			case BQ256XX_CHRG_FAULT_INPUT:
 				val->intval =
@@ -1030,8 +1034,13 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 			default:
 				break;
 			}
-
+		} else if (state.boost_fault) {
+			val->intval = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+		} else {
 			switch (state.ntc_fault) {
+			case 0:
+				val->intval = POWER_SUPPLY_HEALTH_GOOD;
+				break;
 			case BQ256XX_NTC_FAULT_WARM:
 				val->intval = POWER_SUPPLY_HEALTH_WARM;
 				break;
@@ -1045,7 +1054,6 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 				val->intval = POWER_SUPPLY_HEALTH_HOT;
 				break;
 			default:
-				val->intval = POWER_SUPPLY_HEALTH_GOOD;
 				break;
 			}
 		}
@@ -1086,8 +1094,14 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+		if (state.vbus_stat == BQ256XX_VBUS_STAT_NO_INPUT ||
+		    state.vbus_stat == BQ256XX_VBUS_STAT_USB_OTG) {
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
+			break;
+		}
 		switch (state.chrg_stat) {
 		case BQ256XX_CHRG_STAT_NOT_CHRGING:
+		case BQ256XX_CHRG_STAT_CHRG_TERM:
 			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
 			break;
 		case BQ256XX_CHRG_STAT_PRECHRGING:
@@ -1095,9 +1109,6 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 			break;
 		case BQ256XX_CHRG_STAT_FAST_CHRGING:
 			val->intval = POWER_SUPPLY_CHARGE_TYPE_FAST;
-			break;
-		case BQ256XX_CHRG_STAT_CHRG_TERM:
-			val->intval = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
 			break;
 		default:
 			val->intval = POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;

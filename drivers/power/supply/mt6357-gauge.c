@@ -1236,29 +1236,34 @@ static int mt6357_gauge_read_vbus_uv(struct mt6357_gauge *gauge, int *vbus_uv)
 	return 0;
 }
 
-static bool mt6357_gauge_vbus_online(struct mt6357_gauge *gauge)
+static int mt6357_gauge_vbus_online(struct mt6357_gauge *gauge, int *online)
 {
-	int vbus_uv = 0;
+	int vbus_uv, ret;
 
-	if (mt6357_gauge_read_vbus_uv(gauge, &vbus_uv))
-		return false;
-	return vbus_uv >= 2500000;
+	ret = mt6357_gauge_read_vbus_uv(gauge, &vbus_uv);
+	if (ret)
+		return ret;
+	*online = vbus_uv >= 2500000;
+	return 0;
 }
 
 static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *status)
 {
-	int ibat = 0, vbat = 0;
+	int ibat, vbat, online;
 
 	if (gauge->charger)
 		return mt6357_gauge_read_status(gauge, status);
 
 	if (gauge->vcdt) {
-		if (!mt6357_gauge_vbus_online(gauge)) {
+		if (mt6357_gauge_vbus_online(gauge, &online))
+			goto unknown;
+		if (!online) {
 			*status = POWER_SUPPLY_STATUS_DISCHARGING;
 			return 0;
 		}
-		mt6357_gauge_read_voltage(gauge, &vbat);
-		mt6357_gauge_read_current(gauge, &ibat);
+		if (mt6357_gauge_read_voltage(gauge, &vbat) ||
+		    mt6357_gauge_read_current(gauge, &ibat))
+			goto unknown;
 		if (ibat < -30000)
 			*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		else if (vbat >= 4340000 && ibat <= 50000)
@@ -1268,17 +1273,19 @@ static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *sta
 		return 0;
 	}
 
-	if (mt6357_gauge_read_current(gauge, &ibat)) {
-		*status = POWER_SUPPLY_STATUS_UNKNOWN;
-		return 0;
-	}
-	mt6357_gauge_read_voltage(gauge, &vbat);
+	if (mt6357_gauge_read_current(gauge, &ibat) ||
+	    mt6357_gauge_read_voltage(gauge, &vbat))
+		goto unknown;
 	if (ibat > 50000)
 		*status = POWER_SUPPLY_STATUS_CHARGING;
 	else if (vbat >= 4340000 && ibat > -30000)
 		*status = POWER_SUPPLY_STATUS_FULL;
 	else
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	return 0;
+
+unknown:
+	*status = POWER_SUPPLY_STATUS_UNKNOWN;
 	return 0;
 }
 
@@ -1290,8 +1297,7 @@ static int mt6357_usb_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = mt6357_gauge_vbus_online(gauge) ? 1 : 0;
-		return 0;
+		return mt6357_gauge_vbus_online(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		return mt6357_gauge_read_vbus_uv(gauge, &val->intval);
 	default:
@@ -1315,9 +1321,9 @@ static const struct power_supply_desc mt6357_usb_desc = {
 static void mt6357_gauge_vbus_work(struct work_struct *work)
 {
 	struct mt6357_gauge *gauge = container_of(work, struct mt6357_gauge, vbus_work.work);
-	bool online = mt6357_gauge_vbus_online(gauge);
+	int online;
 
-	if (online != gauge->vbus_online) {
+	if (!mt6357_gauge_vbus_online(gauge, &online) && online != gauge->vbus_online) {
 		gauge->vbus_online = online;
 		if (gauge->usb_psy)
 			power_supply_changed(gauge->usb_psy);
@@ -1713,11 +1719,13 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
 	gauge->psy = psy;
 	if (gauge->vcdt) {
 		struct power_supply_config usb_cfg = { .drv_data = gauge };
+		int online;
 
 		gauge->usb_psy = devm_power_supply_register(dev, &mt6357_usb_desc, &usb_cfg);
 		if (IS_ERR(gauge->usb_psy))
 			return PTR_ERR(gauge->usb_psy);
-		gauge->vbus_online = mt6357_gauge_vbus_online(gauge);
+		if (!mt6357_gauge_vbus_online(gauge, &online))
+			gauge->vbus_online = online;
 		INIT_DELAYED_WORK(&gauge->vbus_work, mt6357_gauge_vbus_work);
 		ret = devm_add_action_or_reset(dev, mt6357_gauge_stop_vbus, gauge);
 		if (ret)

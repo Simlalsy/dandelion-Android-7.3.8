@@ -188,6 +188,10 @@ struct mtk_cam_event {
  *	      scratch buffer (MT6765).
  * @hw_num_slots: Number of valid entries in @hw_slots (MT6765).
  * @hw_active: The hardware is streaming and may consume buffers (MT6765).
+ * @sof_irq_ns: Monotonic time of the frame start paired with the next done.
+ *               Zero when no frame start is pending (MT6765).
+ * @frame_error: An error or an unmatched frame boundary poisoned this stream;
+ *               a subsequent unmatched SOF inherits the poison until a DONE settles it.
  * @err_burst: Error interrupts since the last frame start or end (MT6765).
  * @recover_work: Restarts the hardware after an error it does not leave.
  * @recover_done: Frames completed when the hardware was last restarted.
@@ -224,6 +228,8 @@ struct mtk_cam_dev {
 	struct mtk_cam_dev_buffer *hw_slots[2];
 	unsigned int hw_num_slots;
 	bool hw_active;
+	u64 sof_irq_ns;
+	bool frame_error;
 	unsigned int err_burst;
 	struct work_struct recover_work;
 	unsigned int recover_done;

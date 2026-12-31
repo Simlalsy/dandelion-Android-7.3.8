@@ -18,8 +18,10 @@
 #include <linux/bits.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
+#include <linux/iommu-dma.h>
 #include <linux/iopoll.h>
 #include <linux/ktime.h>
+#include <linux/of.h>
 #include <linux/seq_file.h>
 
 #include "mtk_camsv.h"
@@ -178,9 +180,23 @@ static void mt6765_camsv_enqueue(struct mtk_cam_dev *cam_dev)
 			   MT6765_CAMSV_IMGO_FBC_RCNT_INC);
 }
 
+static int mt6765_camsv_dma_check(struct device *dev)
+{
+	/* Dandelion can retain LARB3 translation even without a DMA domain. */
+	if (of_machine_is_compatible("xiaomi,dandelion") &&
+	    (!device_iommu_mapped(dev) || !use_dma_iommu(dev)))
+		return -ENODEV;
+	return 0;
+}
+
 static int mt6765_camsv_prepare(struct mtk_cam_dev *cam_dev, u32 bpl,
 				u32 height)
 {
+	int ret = mt6765_camsv_dma_check(cam_dev->dev);
+
+	if (ret)
+		return ret;
+
 	cam_dev->scratch_size = PAGE_ALIGN((size_t)bpl * height);
 	cam_dev->scratch = dma_alloc_attrs(cam_dev->dev, cam_dev->scratch_size,
 					   &cam_dev->scratch_daddr, GFP_KERNEL,
@@ -280,13 +296,19 @@ static void mt6765_camsv_setup(struct mtk_cam_dev *cam_dev,
 	/* No frame headers: their address would be 0. */
 	mt6765_camsv_write(cam_dev, MT6765_CAMSV_DMA_FRAME_HEADER_EN, 0);
 	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_OFST_ADDR, 0);
-	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CROP, 0);
-	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_XSIZE, bpl - 1U);
-	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_YSIZE, h - 1U);
-	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_STRIDE, stride | bpl);
-	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CON, conf->imgo_con);
-	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CON2, conf->imgo_con2);
-	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CON3, conf->imgo_con3);
+	{
+		u32 l_crop = 0, l_xsize = (w * fmtinfo->w_factor) - 1U, l_ysize = h - 1U;
+		u32 l_stride = stride | bpl, l_con = conf->imgo_con;
+		u32 l_con2 = conf->imgo_con2, l_con3 = conf->imgo_con3;
+
+		mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CROP, l_crop);
+		mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_XSIZE, l_xsize);
+		mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_YSIZE, l_ysize);
+		mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_STRIDE, l_stride);
+		mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CON, l_con);
+		mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CON2, l_con2);
+		mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_CON3, l_con3);
+	}
 
 	/* CMOS_EN first */
 	mt6765_camsv_set(cam_dev, MT6765_CAMSV_TG_SEN_MODE,
@@ -305,6 +327,8 @@ static void mt6765_camsv_setup(struct mtk_cam_dev *cam_dev,
 	spin_lock_irqsave(&cam_dev->buf_list_lock, flags);
 	cam_dev->hw_active = true;
 	cam_dev->hw_num_slots = 0;
+	cam_dev->sof_irq_ns = 0;
+	cam_dev->frame_error = false;
 	cam_dev->trace_frames = MT6765_CAMSV_TRACE_FRAMES;
 	mt6765_camsv_enqueue(cam_dev);
 	mt6765_camsv_enqueue(cam_dev);
@@ -366,6 +390,10 @@ static void mt6765_camsv_stream_off(struct mtk_cam_dev *cam_dev)
 
 	/* No restart from here on, and none left running: it would stream */
 	spin_lock_irqsave(&cam_dev->buf_list_lock, flags);
+	if (!cam_dev->hw_active) {
+		spin_unlock_irqrestore(&cam_dev->buf_list_lock, flags);
+		return;
+	}
 	cam_dev->hw_active = false;
 	spin_unlock_irqrestore(&cam_dev->buf_list_lock, flags);
 	cancel_work_sync(&cam_dev->recover_work);
@@ -403,12 +431,17 @@ static irqreturn_t mt6765_camsv_isr(int irq, void *data)
 {
 	struct mtk_cam_dev *cam_dev = data;
 	struct mtk_cam_dev_buffer *buf = NULL;
+	enum vb2_buffer_state result = VB2_BUF_STATE_ERROR;
+	u64 irq_ns;
 	u32 status;
+	bool deliver = false;
 
 	status = mt6765_camsv_read(cam_dev, MT6765_CAMSV_INT_STATUS);
 	if (!status)
 		return IRQ_NONE;
 
+	/* All completions from this snapshot share the interrupt's time base. */
+	irq_ns = ktime_get_ns();
 	cam_dev->stats.irqs++;
 
 	if (status & MT6765_CAMSV_IRQ_ERR) {
@@ -449,47 +482,90 @@ static irqreturn_t mt6765_camsv_isr(int irq, void *data)
 	if (status & MT6765_CAMSV_IRQ_HW_PASS1_DON)
 		cam_dev->stats.hw_done++;
 
-	/* A frame was written to the buffer owned by the hardware. */
-	if (status & MT6765_CAMSV_IRQ_SW_PASS1_DON) {
-		spin_lock(&cam_dev->buf_list_lock);
-		if (cam_dev->hw_active && cam_dev->hw_num_slots) {
-			/* NULL: the frame went to the scratch buffer. */
-			buf = cam_dev->hw_slots[0];
-			if (cam_dev->trace_frames) {
-				cam_dev->trace_frames--;
-				mtk_cam_event(cam_dev, "done",
-					      buf ? buf->daddr : cam_dev->scratch_daddr,
-					      (u64)mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CTL2) << 32 |
-					      mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CUR_ADDR));
+	spin_lock(&cam_dev->buf_list_lock);
+	if (cam_dev->hw_active) {
+		bool done_seen = status & MT6765_CAMSV_IRQ_SW_PASS1_DON;
+		bool valid_done = false;
+
+		if (done_seen) {
+			bool bad = !cam_dev->sof_irq_ns || cam_dev->frame_error ||
+				   irq_ns <= cam_dev->sof_irq_ns || !cam_dev->hw_num_slots ||
+				   (status & (MT6765_CAMSV_IRQ_ERR |
+					      MT6765_CAMSV_IRQ_DROP));
+			if (cam_dev->hw_num_slots) {
+				u32 cur, ctl2;
+
+				buf = cam_dev->hw_slots[0];
+				cam_dev->hw_slots[0] = cam_dev->hw_slots[1];
+				cam_dev->hw_slots[1] = NULL;
+				cam_dev->hw_num_slots--;
+				if (buf)
+					list_del(&buf->list);
+				if (cam_dev->trace_frames) {
+					cur = mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CUR_ADDR);
+					ctl2 = mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CTL2);
+					mtk_cam_event(cam_dev, "done",
+						      buf ? buf->daddr : cam_dev->scratch_daddr,
+						      (u64)ctl2 << 32 | cur);
+					cam_dev->trace_frames--;
+					mtk_cam_event(cam_dev,
+						      bad ? "unpaired" : "irq-pair",
+						      cam_dev->sof_irq_ns, irq_ns);
+				}
+				mt6765_camsv_enqueue(cam_dev);
+				valid_done = !bad;
+
+				if (buf) {
+					if (bad) {
+						/* Never hand a torn frame to userspace as complete. */
+						buf->v4l2_buf.vb2_buf.timestamp = 0;
+						result = VB2_BUF_STATE_ERROR;
+					} else {
+						cam_dev->stats.done++;
+						buf->v4l2_buf.sequence = cam_dev->sequence;
+						buf->v4l2_buf.vb2_buf.timestamp = irq_ns;
+						result = VB2_BUF_STATE_DONE;
+					}
+					deliver = true;
+				}
 			}
-			cam_dev->hw_slots[0] = cam_dev->hw_slots[1];
-			cam_dev->hw_num_slots--;
-			if (buf)
-				list_del(&buf->list);
-			mt6765_camsv_enqueue(cam_dev);
-		}
-		spin_unlock(&cam_dev->buf_list_lock);
 
-		if (buf) {
-			cam_dev->stats.done++;
-			buf->v4l2_buf.sequence = cam_dev->sequence;
-			buf->v4l2_buf.vb2_buf.timestamp = ktime_get_ns();
-			vb2_buffer_done(&buf->v4l2_buf.vb2_buf,
-					VB2_BUF_STATE_DONE);
+			/* One completion ends one frame, whether or not it had a buffer. */
+			cam_dev->sof_irq_ns = 0;
+			cam_dev->frame_error = false;
 		}
-	}
 
-	/* Count SOF last, a frame done is reported before the next SOF. */
-	if (status & MT6765_CAMSV_IRQ_SOF) {
-		cam_dev->stats.sof++;
-		cam_dev->sequence++;
-		if (cam_dev->trace_frames)
-			mtk_cam_event(cam_dev, "sof",
-				      (u64)status << 32 |
-				      mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CUR_ADDR),
-				      (u64)mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CTL2) << 32 |
-				      mt6765_camsv_read(cam_dev, MT6765_CAMSV_IMGO_BASE_ADDR));
+		/* DONE belongs to the old frame; SOF starts the next one. */
+		if (status & MT6765_CAMSV_IRQ_SOF) {
+			cam_dev->stats.sof++;
+			cam_dev->sequence++;
+			if (done_seen) {
+				cam_dev->sof_irq_ns = irq_ns;
+				cam_dev->frame_error = !valid_done;
+			} else if (cam_dev->sof_irq_ns || cam_dev->frame_error) {
+				/* An unfinished or poisoned frame stays poisoned until DONE. */
+				if (!cam_dev->sof_irq_ns)
+					cam_dev->sof_irq_ns = irq_ns;
+				cam_dev->frame_error = true;
+			} else {
+				cam_dev->sof_irq_ns = irq_ns;
+			}
+			if (cam_dev->trace_frames)
+				mtk_cam_event(cam_dev, "sof",
+					      (u64)status << 32 |
+					      mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CUR_ADDR),
+					      (u64)mt6765_camsv_read(cam_dev, MT6765_CAMSV_FBC_IMGO_CTL2) << 32 |
+					      mt6765_camsv_read(cam_dev, MT6765_CAMSV_IMGO_BASE_ADDR));
+		}
+
+		if (!done_seen &&
+		    (status & (MT6765_CAMSV_IRQ_ERR | MT6765_CAMSV_IRQ_DROP)))
+			cam_dev->frame_error = true;
 	}
+	spin_unlock(&cam_dev->buf_list_lock);
+
+	if (deliver)
+		vb2_buffer_done(&buf->v4l2_buf.vb2_buf, result);
 
 	return IRQ_HANDLED;
 }

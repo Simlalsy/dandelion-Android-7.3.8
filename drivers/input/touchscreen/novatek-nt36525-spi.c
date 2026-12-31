@@ -31,7 +31,6 @@
 #define EVENT_MAP_HOST_CMD		0x50
 #define EVENT_MAP_RESET_COMPLETE	0x60
 #define EVENT_MAP_FWINFO		0x78
-#define EVENT_MAP_PROJECTID		0x9A
 
 #define RESET_STATE_INIT		0xA0
 #define RESET_STATE_MAX			0xAF
@@ -86,6 +85,7 @@ struct nvt_spi_ts {
 	u8 fw_cand_idx;
 	u8 fw_dl_attempts;
 	u8 prev_pressed_cnt;
+	bool fw_specified;
 	bool fw_loaded;
 	bool irq_enabled;
 	u8 *xbuf;
@@ -131,6 +131,8 @@ static int nvt_spi_read(struct nvt_spi_ts *ts, u8 *buf, size_t len)
 
 	for (retry = 0; retry < 5; retry++) {
 		ret = spi_sync(ts->spi, &m);
+		if (!ret && m.actual_length != t.len)
+			ret = -EIO;
 		if (!ret)
 			break;
 	}
@@ -158,6 +160,8 @@ static int nvt_spi_write(struct nvt_spi_ts *ts, u8 *buf, size_t len)
 
 	for (retry = 0; retry < 5; retry++) {
 		ret = spi_sync(ts->spi, &m);
+		if (!ret && m.actual_length != t.len)
+			ret = -EIO;
 		if (!ret)
 			break;
 	}
@@ -191,28 +195,35 @@ static int nvt_write_addr(struct nvt_spi_ts *ts, u32 addr, u8 data)
 	return nvt_spi_write(ts, buf, sizeof(buf));
 }
 
-static void nvt_eng_reset(struct nvt_spi_ts *ts)
+static int nvt_eng_reset(struct nvt_spi_ts *ts)
 {
-	nvt_write_addr(ts, NVT_ENG_RST_ADDR, 0x5A);
+	int ret = nvt_write_addr(ts, NVT_ENG_RST_ADDR, 0x5A);
+
 	mdelay(1);
+	return ret;
 }
 
-static void nvt_bootloader_reset(struct nvt_spi_ts *ts)
+static int nvt_bootloader_reset(struct nvt_spi_ts *ts)
 {
-	nvt_write_addr(ts, ts->swrst_n8_addr, 0x69);
+	int ret = nvt_write_addr(ts, ts->swrst_n8_addr, 0x69);
+
 	mdelay(5);
-	if (ts->spi_rd_fast_addr)
-		nvt_write_addr(ts, ts->spi_rd_fast_addr, 0x00);
+	if (ret || !ts->spi_rd_fast_addr)
+		return ret;
+	return nvt_write_addr(ts, ts->spi_rd_fast_addr, 0x00);
 }
 
-static void nvt_boot_ready(struct nvt_spi_ts *ts)
+static int nvt_boot_ready(struct nvt_spi_ts *ts)
 {
-	nvt_write_addr(ts, ts->mmap->boot_rdy_addr, 1);
+	int ret = nvt_write_addr(ts, ts->mmap->boot_rdy_addr, 1);
+
 	mdelay(5);
-	if (!ts->hw_crc) {
-		nvt_write_addr(ts, ts->mmap->boot_rdy_addr, 0);
-		nvt_write_addr(ts, ts->mmap->por_cd_addr, 0xA0);
-	}
+	if (ret || ts->hw_crc)
+		return ret;
+	ret = nvt_write_addr(ts, ts->mmap->boot_rdy_addr, 0);
+	if (ret)
+		return ret;
+	return nvt_write_addr(ts, ts->mmap->por_cd_addr, 0xA0);
 }
 
 static u32 nvt_checksum(const u8 *data, size_t len)
@@ -232,9 +243,10 @@ static int nvt_check_chip_id(struct nvt_spi_ts *ts)
 	int retry;
 
 	for (retry = 0; retry < 5; retry++) {
-		if (retry > 0)
-			nvt_bootloader_reset(ts);
-		nvt_set_page(ts, 0x1F64E);
+		if (retry > 0 && nvt_bootloader_reset(ts))
+			continue;
+		if (nvt_set_page(ts, 0x1F64E))
+			continue;
 		memset(buf, 0, sizeof(buf));
 		buf[0] = 0x4E;
 		if (nvt_spi_read(ts, buf, sizeof(buf)))
@@ -268,10 +280,12 @@ static int nvt_check_chip_id(struct nvt_spi_ts *ts)
 static int nvt_check_fw_reset_state(struct nvt_spi_ts *ts)
 {
 	u8 buf[6];
-	int retry;
+	int ret, retry;
 
 	for (retry = 0; retry < 50; retry++) {
-		nvt_set_page(ts, ts->mmap->event_buf_addr | EVENT_MAP_RESET_COMPLETE);
+		ret = nvt_set_page(ts, ts->mmap->event_buf_addr | EVENT_MAP_RESET_COMPLETE);
+		if (ret)
+			return ret;
 		memset(buf, 0, sizeof(buf));
 		buf[0] = EVENT_MAP_RESET_COMPLETE;
 		if (!nvt_spi_read(ts, buf, sizeof(buf))) {
@@ -407,9 +421,11 @@ static int nvt_check_fw_checksum(struct nvt_spi_ts *ts,
 	if (!buf)
 		return -ENOMEM;
 
-	nvt_set_page(ts, ts->mmap->r_ilm_checksum_addr);
-	buf[0] = ts->mmap->r_ilm_checksum_addr & 0x7F;
-	ret = nvt_spi_read(ts, buf, len + 1);
+	ret = nvt_set_page(ts, ts->mmap->r_ilm_checksum_addr);
+	if (!ret) {
+		buf[0] = ts->mmap->r_ilm_checksum_addr & 0x7F;
+		ret = nvt_spi_read(ts, buf, len + 1);
+	}
 	if (ret) {
 		kfree(buf);
 		return ret;
@@ -434,59 +450,73 @@ static int nvt_check_fw_checksum(struct nvt_spi_ts *ts,
 	return 0;
 }
 
-static void nvt_set_bld_crc_bank(struct nvt_spi_ts *ts,
-				 u32 des_addr, u32 sram_addr,
-				 u32 len_addr, u32 size,
-				 u32 g_csum_addr, u32 crc)
+static int nvt_set_bld_crc_bank(struct nvt_spi_ts *ts,
+				u32 des_addr, u32 sram_addr,
+				u32 len_addr, u32 size,
+				u32 g_csum_addr, u32 crc)
 {
 	u8 buf[5];
+	int ret;
 
-	nvt_set_page(ts, des_addr);
+	ret = nvt_set_page(ts, des_addr);
+	if (ret)
+		return ret;
 	buf[0] = des_addr & 0x7F;
 	buf[1] = sram_addr & 0xFF;
 	buf[2] = (sram_addr >> 8) & 0xFF;
 	buf[3] = (sram_addr >> 16) & 0xFF;
-	nvt_spi_write(ts, buf, 4);
+	ret = nvt_spi_write(ts, buf, 4);
+	if (ret)
+		return ret;
 
 	buf[0] = len_addr & 0x7F;
 	buf[1] = size & 0xFF;
 	buf[2] = (size >> 8) & 0xFF;
-	nvt_spi_write(ts, buf, 3);
+	ret = nvt_spi_write(ts, buf, 3);
+	if (ret)
+		return ret;
 
 	buf[0] = g_csum_addr & 0x7F;
 	buf[1] = crc & 0xFF;
 	buf[2] = (crc >> 8) & 0xFF;
 	buf[3] = (crc >> 16) & 0xFF;
 	buf[4] = (crc >> 24) & 0xFF;
-	nvt_spi_write(ts, buf, 5);
+	return nvt_spi_write(ts, buf, 5);
 }
 
-static void nvt_bld_crc_enable(struct nvt_spi_ts *ts)
+static int nvt_bld_crc_enable(struct nvt_spi_ts *ts)
 {
 	u8 buf[2];
+	int ret;
 
-	nvt_set_page(ts, ts->mmap->bld_crc_en_addr);
+	ret = nvt_set_page(ts, ts->mmap->bld_crc_en_addr);
+	if (ret)
+		return ret;
 	buf[0] = ts->mmap->bld_crc_en_addr & 0x7F;
-	buf[1] = 0xFF;
-	nvt_spi_read(ts, buf, 2);
-
-	buf[0] = ts->mmap->bld_crc_en_addr & 0x7F;
+	ret = nvt_spi_read(ts, buf, 2);
+	if (ret)
+		return ret;
 	buf[1] |= BIT(7);
-	nvt_spi_write(ts, buf, 2);
+	return nvt_spi_write(ts, buf, 2);
 }
 
-static void nvt_fw_crc_enable(struct nvt_spi_ts *ts)
+static int nvt_fw_crc_enable(struct nvt_spi_ts *ts)
 {
 	u8 buf[2];
+	int ret;
 
-	nvt_set_page(ts, ts->mmap->event_buf_addr);
+	ret = nvt_set_page(ts, ts->mmap->event_buf_addr);
+	if (ret)
+		return ret;
 	buf[0] = EVENT_MAP_RESET_COMPLETE & 0x7F;
 	buf[1] = 0x00;
-	nvt_spi_write(ts, buf, 2);
+	ret = nvt_spi_write(ts, buf, 2);
+	if (ret)
+		return ret;
 
 	buf[0] = EVENT_MAP_HOST_CMD & 0x7F;
 	buf[1] = 0xAE;
-	nvt_spi_write(ts, buf, 2);
+	return nvt_spi_write(ts, buf, 2);
 }
 
 static int nvt_download_firmware(struct nvt_spi_ts *ts, const struct firmware *fw)
@@ -505,19 +535,22 @@ static int nvt_download_firmware(struct nvt_spi_ts *ts, const struct firmware *f
 				gpiod_set_value_cansleep(ts->reset_gpio, 1);
 				msleep(1);
 			}
-			nvt_eng_reset(ts);
-			if (ts->reset_gpio) {
+			ret = nvt_eng_reset(ts);
+			if (ts->reset_gpio)
 				gpiod_set_value_cansleep(ts->reset_gpio, 0);
-				msleep(10);
-			} else {
-				msleep(10);
-			}
+			msleep(10);
+			if (ret)
+				continue;
 		}
-		nvt_bootloader_reset(ts);
-		if (!ts->hw_crc)
-			nvt_write_addr(ts, ts->mmap->event_buf_addr | EVENT_MAP_RESET_COMPLETE, 0x00);
+		ret = nvt_bootloader_reset(ts);
+		if (ret)
+			continue;
+		if (!ts->hw_crc) {
+			ret = nvt_write_addr(ts, ts->mmap->event_buf_addr | EVENT_MAP_RESET_COMPLETE, 0x00);
+			if (ret)
+				continue;
+		}
 
-		ret = 0;
 		for (i = 0; i < part; i++) {
 			if (!map[i].size)
 				continue;
@@ -534,17 +567,27 @@ static int nvt_download_firmware(struct nvt_spi_ts *ts, const struct firmware *f
 			continue;
 
 		if (ts->hw_crc) {
-			nvt_set_bld_crc_bank(ts, ts->mmap->ilm_des_addr, map[0].sram_addr,
-					     ts->mmap->ilm_length_addr, map[0].size,
-					     ts->mmap->g_ilm_checksum_addr, map[0].crc);
-			nvt_set_bld_crc_bank(ts, ts->mmap->dlm_des_addr, map[1].sram_addr,
-					     ts->mmap->dlm_length_addr, map[1].size,
-					     ts->mmap->g_dlm_checksum_addr, map[1].crc);
-			nvt_bld_crc_enable(ts);
-			nvt_fw_crc_enable(ts);
+			ret = nvt_set_bld_crc_bank(ts, ts->mmap->ilm_des_addr, map[0].sram_addr,
+						   ts->mmap->ilm_length_addr, map[0].size,
+						   ts->mmap->g_ilm_checksum_addr, map[0].crc);
+			if (ret)
+				continue;
+			ret = nvt_set_bld_crc_bank(ts, ts->mmap->dlm_des_addr, map[1].sram_addr,
+						   ts->mmap->dlm_length_addr, map[1].size,
+						   ts->mmap->g_dlm_checksum_addr, map[1].crc);
+			if (ret)
+				continue;
+			ret = nvt_bld_crc_enable(ts);
+			if (ret)
+				continue;
+			ret = nvt_fw_crc_enable(ts);
+			if (ret)
+				continue;
 		}
 
-		nvt_boot_ready(ts);
+		ret = nvt_boot_ready(ts);
+		if (ret)
+			continue;
 		ret = nvt_check_fw_reset_state(ts);
 		if (ret)
 			continue;
@@ -561,27 +604,29 @@ static int nvt_download_firmware(struct nvt_spi_ts *ts, const struct firmware *f
 	return ret;
 }
 
-static void nvt_log_fw_info(struct nvt_spi_ts *ts)
+static int nvt_check_fw_info(struct nvt_spi_ts *ts)
 {
-	u8 buf[17] = {};
-	u16 pid;
+	u8 buf[17];
+	int ret, retry;
 
-	nvt_set_page(ts, ts->mmap->event_buf_addr | EVENT_MAP_FWINFO);
-	buf[0] = EVENT_MAP_FWINFO;
-	if (!nvt_spi_read(ts, buf, sizeof(buf))) {
+	/* FWINFO is on the event page; IRQ reads rely on it staying selected. */
+	for (retry = 0; retry < 4; retry++) {
+		ret = nvt_set_page(ts, ts->mmap->event_buf_addr | EVENT_MAP_FWINFO);
+		if (ret)
+			continue;
+		buf[0] = EVENT_MAP_FWINFO;
+		ret = nvt_spi_read(ts, buf, sizeof(buf));
+		if (ret)
+			continue;
+		if (buf[1] + buf[2] != 0xff) {
+			ret = -EILSEQ;
+			continue;
+		}
 		dev_info(&ts->spi->dev, "T164: T201_TOUCH fw_ver=0x%02x x_max=%u y_max=%u\n",
 			 buf[1], (buf[5] << 8) | buf[6], (buf[7] << 8) | buf[8]);
+		return 0;
 	}
-
-	nvt_set_page(ts, ts->mmap->event_buf_addr | EVENT_MAP_PROJECTID);
-	buf[0] = EVENT_MAP_PROJECTID;
-	buf[1] = 0;
-	buf[2] = 0;
-	if (!nvt_spi_read(ts, buf, 3)) {
-		pid = (buf[2] << 8) | buf[1];
-		dev_info(&ts->spi->dev, "T164: T201_TOUCH PID=%04X\n", pid);
-	}
-	nvt_set_page(ts, ts->mmap->event_buf_addr);
+	return ret;
 }
 
 static void nvt_fwu_work_fn(struct work_struct *work)
@@ -596,14 +641,15 @@ static void nvt_fwu_work_fn(struct work_struct *work)
 			gpiod_set_value_cansleep(ts->reset_gpio, 1);
 			msleep(20);
 		}
-		nvt_eng_reset(ts);
+		ret = nvt_eng_reset(ts);
 		if (ts->reset_gpio) {
 			gpiod_set_value_cansleep(ts->reset_gpio, 0);
 			msleep(20);
 		} else {
 			msleep(10);
 		}
-		ret = nvt_check_chip_id(ts);
+		if (!ret)
+			ret = nvt_check_chip_id(ts);
 		if (ret) {
 			if (ts->fw_retries++ < NVT_FW_MAX_RETRIES) {
 				pr_info("T164: T201_TOUCH chip id retry %u/%u\n",
@@ -619,29 +665,17 @@ static void nvt_fwu_work_fn(struct work_struct *work)
 		}
 	}
 
-	/* Slot 0: DT firmware-name (default truly); slots 1..3: other embedded _fw.bin variants. */
-	if (ts->fw_cand_idx == 0)
+	if (!ts->fw_cand_idx)
 		cur_fw = ts->fw_name;
-	else if (ts->fw_cand_idx < NVT_FW_NUM_CANDIDATES)
+	else
 		cur_fw = nvt_fw_candidates[ts->fw_cand_idx];
-	else {
-		pr_err("T164: T201_TOUCH fw candidates exhausted\n");
-		return;
-	}
 
 	ts->fw_dl_attempts++;
 	ret = request_firmware_direct(&fw, cur_fw, &ts->spi->dev);
 	if (ret) {
 		dev_err(&ts->spi->dev, "T164: T201_TOUCH failed to load %s: %d\n",
 			cur_fw, ret);
-		if (ts->fw_cand_idx + 1 < NVT_FW_NUM_CANDIDATES &&
-		    ts->fw_dl_attempts < NVT_FW_DL_MAX_ATTEMPTS) {
-			ts->fw_cand_idx++;
-			schedule_delayed_work(&ts->fwu_work, msecs_to_jiffies(100));
-		} else {
-			pr_err("T164: T201_TOUCH firmware load gave up\n");
-		}
-		return;
+		goto retry_fw;
 	}
 
 	ret = nvt_download_firmware(ts, fw);
@@ -650,24 +684,33 @@ static void nvt_fwu_work_fn(struct work_struct *work)
 		dev_err(&ts->spi->dev,
 			"T164: T201_TOUCH firmware download failed (%s): %d\n",
 			cur_fw, ret);
-		if (ts->fw_cand_idx + 1 < NVT_FW_NUM_CANDIDATES &&
-		    ts->fw_dl_attempts < NVT_FW_DL_MAX_ATTEMPTS) {
-			ts->fw_cand_idx++;
-			schedule_delayed_work(&ts->fwu_work, msecs_to_jiffies(100));
-		} else {
-			pr_err("T164: T201_TOUCH firmware download gave up\n");
-		}
+		goto retry_fw;
+	}
+
+	ret = nvt_check_fw_info(ts);
+	if (ret) {
+		dev_err(&ts->spi->dev, "Firmware information unavailable: %d\n", ret);
+		if (ts->fw_specified)
+			goto retry_fw;
 		return;
 	}
 
 	ts->fw_name = cur_fw;
 	ts->fw_loaded = true;
-	nvt_log_fw_info(ts);
 	if (!ts->irq_enabled) {
 		enable_irq(ts->spi->irq);
 		ts->irq_enabled = true;
 	}
 	dev_info(&ts->spi->dev, "T164: T201_TOUCH firmware %s loaded and ready\n", ts->fw_name);
+	return;
+
+retry_fw:
+	if (ts->fw_dl_attempts >= NVT_FW_DL_MAX_ATTEMPTS)
+		return;
+	/* A transfer failure is not evidence of a different panel variant. */
+	if (!ts->fw_specified && ++ts->fw_cand_idx >= NVT_FW_NUM_CANDIDATES)
+		return;
+	schedule_delayed_work(&ts->fwu_work, msecs_to_jiffies(100));
 }
 
 static irqreturn_t nvt_spi_irq_handler(int irq, void *dev_id)
@@ -675,18 +718,13 @@ static irqreturn_t nvt_spi_irq_handler(int irq, void *dev_id)
 	struct nvt_spi_ts *ts = dev_id;
 	u8 data[NVT_POINT_DATA_LEN + 1] = {};
 	bool pressed[NVT_MAX_TOUCHES] = {};
-	u32 last_x = 0, last_y = 0;
-	u8 csum = 0;
-	int i, j, finger_cnt = 0;
+	int i, finger_cnt = 0;
 
 	if (!ts->fw_loaded)
 		return IRQ_HANDLED;
 
 	if (nvt_spi_read(ts, data, sizeof(data)))
 		return IRQ_HANDLED;
-
-	for (j = 1; j <= 65; j++)
-		csum += data[j];
 
 	for (i = 0; i < NVT_MAX_TOUCHES; i++) {
 		int pos = 1 + 6 * i;
@@ -712,8 +750,6 @@ static irqreturn_t nvt_spi_irq_handler(int irq, void *dev_id)
 		p = clamp_t(u32, p ? p : 1, 1, NVT_TOUCH_FORCE_MAX);
 
 		pressed[id - 1] = true;
-		last_x = x;
-		last_y = y;
 		input_mt_slot(ts->input, id - 1);
 		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
 		input_report_abs(ts->input, ABS_MT_POSITION_X, x);
@@ -735,42 +771,53 @@ static irqreturn_t nvt_spi_irq_handler(int irq, void *dev_id)
 	input_report_key(ts->input, BTN_TOUCH, finger_cnt > 0);
 	input_sync(ts->input);
 
-	if (finger_cnt != ts->prev_pressed_cnt) {
-		pr_info("T164: T201_TOUCH contact cnt=%d\n", finger_cnt);
-		pr_info("T164: T201_TOUCH %s x=%u y=%u fingers=%d csum=0x%02x\n",
-			finger_cnt > ts->prev_pressed_cnt ? "down" : "up",
-			last_x, last_y, finger_cnt, csum);
-		ts->prev_pressed_cnt = finger_cnt;
-	} else if (finger_cnt > 0 && printk_ratelimit()) {
-		pr_info("T164: T201_TOUCH move fingers=%d x=%u y=%u\n",
-			finger_cnt, last_x, last_y);
-	}
+	ts->prev_pressed_cnt = finger_cnt;
 	return IRQ_HANDLED;
 }
 
+static DEFINE_MUTEX(nvt_panel_lock);
 static struct nvt_spi_ts *t201_nvt_ts;
+static bool nvt_panel_blocked;
 
-/* Panel driver hooks: weak symbols must be defined here so the final link
- * resolves them directly instead of synthesising PLT entries. */
+static void nvt_quiesce(struct nvt_spi_ts *ts)
+{
+	/* The worker may requeue itself or enable the IRQ on its last pass. */
+	cancel_delayed_work_sync(&ts->fwu_work);
+	if (ts->irq_enabled) {
+		disable_irq(ts->spi->irq);
+		ts->irq_enabled = false;
+	}
+	ts->fw_loaded = false;
+	if (ts->prev_pressed_cnt) {
+		for (int i = 0; i < NVT_MAX_TOUCHES; i++) {
+			input_mt_slot(ts->input, i);
+			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
+		}
+		input_report_key(ts->input, BTN_TOUCH, 0);
+		input_sync(ts->input);
+		ts->prev_pressed_cnt = 0;
+	}
+}
+
 void nvt_ts_panel_unprepared(void)
 {
-	struct nvt_spi_ts *ts = READ_ONCE(t201_nvt_ts);
-
-	if (!ts)
-		return;
-	ts->fw_loaded = false;
-	cancel_delayed_work(&ts->fwu_work);
+	guard(mutex)(&nvt_panel_lock);
+	nvt_panel_blocked = true;
+	if (t201_nvt_ts)
+		nvt_quiesce(t201_nvt_ts);
 }
 EXPORT_SYMBOL_GPL(nvt_ts_panel_unprepared);
 
 void nvt_ts_panel_prepared(void)
 {
-	struct nvt_spi_ts *ts = READ_ONCE(t201_nvt_ts);
+	struct nvt_spi_ts *ts;
 
+	guard(mutex)(&nvt_panel_lock);
+	nvt_panel_blocked = false;
+	ts = t201_nvt_ts;
 	if (!ts)
 		return;
-	/* TDDI shares the panel reset: re-detect and reload firmware after every prepare. */
-	ts->fw_loaded = false;
+	nvt_quiesce(ts);
 	ts->mmap = NULL;
 	ts->fw_retries = 0;
 	ts->fw_dl_attempts = 0;
@@ -804,7 +851,6 @@ static int nvt_spi_probe(struct spi_device *spi)
 	mutex_init(&ts->xbuf_lock);
 	INIT_DELAYED_WORK(&ts->fwu_work, nvt_fwu_work_fn);
 	spi_set_drvdata(spi, ts);
-	WRITE_ONCE(t201_nvt_ts, ts);
 
 	spi->mode = SPI_MODE_3;
 	spi->bits_per_word = 8;
@@ -822,7 +868,7 @@ static int nvt_spi_probe(struct spi_device *spi)
 
 	device_property_read_u32(dev, "novatek,swrst-n8-addr", &ts->swrst_n8_addr);
 	device_property_read_u32(dev, "novatek,spi-rd-fast-addr", &ts->spi_rd_fast_addr);
-	device_property_read_string(dev, "firmware-name", &ts->fw_name);
+	ts->fw_specified = !device_property_read_string(dev, "firmware-name", &ts->fw_name);
 	device_property_read_u32(dev, "touchscreen-size-x", &ts->abs_x_max);
 	device_property_read_u32(dev, "touchscreen-size-y", &ts->abs_y_max);
 
@@ -870,7 +916,10 @@ static int nvt_spi_probe(struct spi_device *spi)
 		return ret;
 	}
 
-	schedule_delayed_work(&ts->fwu_work, msecs_to_jiffies(NVT_FW_RETRY_DELAY_MS));
+	guard(mutex)(&nvt_panel_lock);
+	t201_nvt_ts = ts;
+	if (!nvt_panel_blocked)
+		schedule_delayed_work(&ts->fwu_work, msecs_to_jiffies(NVT_FW_RETRY_DELAY_MS));
 	return 0;
 }
 
@@ -878,8 +927,10 @@ static void nvt_spi_remove(struct spi_device *spi)
 {
 	struct nvt_spi_ts *ts = spi_get_drvdata(spi);
 
-	WRITE_ONCE(t201_nvt_ts, NULL);
-	cancel_delayed_work_sync(&ts->fwu_work);
+	guard(mutex)(&nvt_panel_lock);
+	if (t201_nvt_ts == ts)
+		t201_nvt_ts = NULL;
+	nvt_quiesce(ts);
 }
 
 static const struct spi_device_id nvt_spi_id_table[] = {

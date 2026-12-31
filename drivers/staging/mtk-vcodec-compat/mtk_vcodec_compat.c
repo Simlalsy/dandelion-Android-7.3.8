@@ -19,6 +19,8 @@
  * here and are accepted without effect.
  */
 
+#include <dt-bindings/memory/mt6765-larb-port.h>
+
 #include <linux/clk.h>
 #include <linux/compat.h>
 #include <linux/cpumask.h>
@@ -26,6 +28,7 @@
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iommu-dma.h>
 #include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/miscdevice.h>
@@ -627,8 +630,8 @@ static long vcodec_ioctl_emi_user(struct vcodec_client *client,
 	return put_user(count, uarg);
 }
 
-static long vcodec_ioctl_common(struct file *filp, unsigned int cmd,
-				void __user *uarg, bool compat)
+static long vcodec_do_ioctl(struct file *filp, unsigned int cmd,
+			    void __user *uarg, bool compat)
 {
 	struct vcodec_client *client = filp->private_data;
 	struct vcodec_hw_lock req;
@@ -698,6 +701,17 @@ static long vcodec_ioctl_common(struct file *filp, unsigned int cmd,
 	}
 
 	return -ENOTTY;
+}
+
+static long vcodec_ioctl_common(struct file *filp, unsigned int cmd,
+				void __user *uarg, bool compat)
+{
+	long ret = vcodec_do_ioctl(filp, cmd, uarg, compat);
+
+	/* MT6765 4.19 returns -2 on WAITISR timeout and 0xff on success. */
+	if (cmd == VCODEC_WAITISR && ret == -ETIMEDOUT)
+		return -ENOENT;
+	return ret ?: 0xff;
 }
 
 static long vcodec_ioctl(struct file *filp, unsigned int cmd,
@@ -828,11 +842,49 @@ static int vcodec_get_gcon_window(struct device *dev, struct resource *res)
 	return 0;
 }
 
+static bool vcodec_has_m4u(struct device *dev)
+{
+	/* Both engines issue DMA on larb1 ports 0..4 and 7..10, never JPEG. */
+	const u32 required = GENMASK(4, 0) | GENMASK(10, 7);
+	struct of_phandle_args args;
+	u32 ports = 0, provider = 0;
+	int count, i;
+
+	/* Group membership alone survives a failed DMA domain setup. */
+	if (!device_iommu_mapped(dev) || !use_dma_iommu(dev))
+		return false;
+
+	count = of_property_count_u32_elems(dev->of_node, "iommus");
+	if (count != 2 * hweight32(required))
+		return false;
+
+	for (i = 0; i < count / 2; i++) {
+		bool valid;
+
+		if (of_parse_phandle_with_args(dev->of_node, "iommus",
+					      "#iommu-cells", i, &args))
+			return false;
+		valid = args.args_count == 1 &&
+			of_device_is_compatible(args.np, "mediatek,mt6765-m4u") &&
+			(!i || provider == args.np->phandle);
+		provider = args.np->phandle;
+		of_node_put(args.np);
+		if (!valid || args.args[0] < M4U_PORT_VENC_RCPU ||
+		    args.args[0] > M4U_PORT_VENC_REF_CHROMA)
+			return false;
+		ports |= BIT(MTK_M4U_TO_PORT(args.args[0]));
+	}
+	return ports == required;
+}
+
 static int vcodec_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct vcodec_dev *vdev;
 	int ret;
+
+	if (!vcodec_has_m4u(dev))
+		return dev_err_probe(dev, -ENODEV, "translated M4U video ports required\n");
 
 	vdev = devm_kzalloc(dev, sizeof(*vdev), GFP_KERNEL);
 	if (!vdev)

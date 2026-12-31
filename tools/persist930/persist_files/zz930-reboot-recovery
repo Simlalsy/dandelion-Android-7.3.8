@@ -1,0 +1,3 @@
+#!/system/bin/sh
+# Graceful reboot into r48 Recovery from inside Redroid Android.
+echo 1 > /sys/module/dandelion_normal_reboot/parameters/recovery_reboot

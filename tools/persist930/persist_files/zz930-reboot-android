@@ -1,0 +1,4 @@
+#!/system/bin/sh
+# Graceful warm reboot from inside Redroid Android back into Android p33 boot.
+# Bypasses child PID-namespace sys_reboot() trap via kernel module kernel_restart(NULL).
+echo 1 > /sys/module/dandelion_normal_reboot/parameters/normal_reboot

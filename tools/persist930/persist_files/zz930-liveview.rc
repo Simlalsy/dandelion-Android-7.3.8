@@ -1,0 +1,9 @@
+service zz930liveview /system/bin/sh /vendor/bin/zz930-liveview-start.sh
+    user root
+    group root
+    class late_start
+    disabled
+    oneshot
+    stdio_to_kmsg
+on property:sys.boot_completed=1
+    start zz930liveview

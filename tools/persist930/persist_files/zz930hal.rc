@@ -1,0 +1,10 @@
+service zz930halprep /system/bin/sh /vendor/bin/zz930hal-prep.sh
+    user root
+    group root wifi bluetooth inet
+    class core
+    disabled
+    oneshot
+    stdio_to_kmsg
+
+on post-fs-data
+    start zz930halprep

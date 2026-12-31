@@ -1499,6 +1499,7 @@
 				pinctrl-0 = < &i3cam_mclk_on >;
 				pinctrl-1 = < &i3cam_mclk_off >;
 				status = "okay";
+				lens-focus = < 0x400 >;
 
 				port {
 					i3cam_sensor_ep: endpoint {
@@ -1510,10 +1511,12 @@
 				};
 			};
 
-			camera_main_af@c {
-				compatible = "mediatek,camera_main_af";
+			i3cam_main_af: camera_main_af@c {
+				compatible = "mediatek,cn3927af";
 				reg = < 0x0c >;
 				vldo28-supply = < 0x203 >;
+				vcamio-supply = < 0x202 >;
+				phandle = < 0x400 >;
 				status = "okay";
 			};
 

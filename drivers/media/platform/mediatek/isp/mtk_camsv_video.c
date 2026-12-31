@@ -284,7 +284,7 @@ static void calc_bpl_size_pix_mp(const struct mtk_cam_format_info *fmtinfo,
 	unsigned int bpl;
 	unsigned int i;
 
-	bpl = ALIGN(DIV_ROUND_UP(pix_mp->width * fmtinfo->bpp, 8), 2);
+	bpl = ALIGN(DIV_ROUND_UP(pix_mp->width * fmtinfo->bpp, 8), 4);
 
 	for (i = 0; i < pix_mp->num_planes; ++i) {
 		pix_mp->plane_fmt[i].bytesperline = bpl;

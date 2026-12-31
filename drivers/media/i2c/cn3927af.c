@@ -1,51 +1,56 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Mainline V4L2 subdev driver for the CN3927AF camera voice coil motor.
+ * V4L2 subdev driver for the ChipNext CN3927AF camera voice coil motor.
  *
- * Protocol and open/first-move sequence derived from MT6765 dandelion stock
- * 4.19 vendor driver (drivers/misc/mediatek/lens/main/common/cn3927af/CN3927AF.c):
- *   - 7-bit I2C address 0x0c (vendor macro AF_I2C_SLAVE_ADDR = 0x18 shifted >>1)
- *   - Position DAC write: 2 bytes { val >> 4, (val & 0xf) << 4 } for 0..1023
- *     (equivalent to cpu_to_be16(val << 4)).
- *   - On the FIRST move after open (vendor "*g_pAF_Opened == 1"), vendor calls
- *     s4AF_edlc_mode() BEFORE moving, writing 6 raw big-endian 16-bit words:
- *       0x8000, 0x0000, 0xECA3, 0xA114, 0xF2F0, 0xDC51
- *     then reads back the initial DAC position before writing the target.
- *     Mainline drivers/dw9714.c uses the same DAC word layout but omits the
- *     EDLC sequence, which is why dw9714 is NOT drop-in compatible with CN3927AF.
+ * Protocol and power sequencing derived from MT6765 dandelion stock 4.19
+ * drivers/misc/mediatek/lens/main/common/cn3927af/CN3927AF.c (GPL) and the
+ * on-device-verified dandelion bring-up driver in phhusson/gki_world
+ * (patches/0023-gkiw-mt6765-cn3927af.patch, GPL-2.0):
+ *   - 7-bit I2C address 0x0c on camera I2C bus (400 kHz).
+ *   - Registerless 10-bit DAC: write { pos >> 4, (pos & 0xf) << 4 }.
+ *   - Both rails (vcamio 1.8V I/O and vldo28 2.8V VCM) enabled on session power-on;
+ *     EDLC mode sequence (6 raw 16-bit words with 1-2 ms inter-word spacing) sent
+ *     after 5 ms rail settle; position writes followed by 20 ms DAC settle.
+ *   - Power stays enabled while the subdev is open or while a sysfs session hold
+ *     is active; lens parks at DAC 0 before rails are disabled on last close.
  *
- * Compatible is deliberately "mediatek,cn3927af" (NOT the generic dandelion
- * "mediatek,camera_main_af" node) so this driver only binds after confirming
- * the camera module SKU carries a CN3927AF VCM. Supply: "vldo28" ("vldo28-supply"
- * or "vcc-supply") = AF regulator ldo-vldo28 (2.8-3.0V on MT6765 PMIC).
+ * Exposes V4L2_CID_FOCUS_ABSOLUTE (0..1023) and MEDIA_ENT_F_LENS for libcamera
+ * CameraLens discovery, plus phhusson-compatible `position` and `power_state`
+ * sysfs attributes for hardware bring-up and diagnostics.
  */
 
 #include <linux/delay.h>
+#include <linux/device.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
-#include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sysfs.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-event.h>
 
 #define CN3927AF_NAME		"cn3927af"
 #define CN3927AF_MAX_POS	1023
-#define CN3927AF_STEP		1
 
-static const u16 cn3927af_edlc_seq[] = {
-	0x8000, 0x0000, 0xeca3, 0xa114, 0xf2f0, 0xdc51,
+static const char * const cn3927af_supply_names[] = {
+	"vcamio",	/* 1.8V camera I/O rail (phhusson vin-supply) */
+	"vldo28",	/* 2.8V VCM coil rail (phhusson vdd-supply) */
+};
+
+static const u8 cn3927af_edlc[][2] = {
+	{ 0x80, 0x00 }, { 0x00, 0x00 }, { 0xec, 0xa3 },
+	{ 0xa1, 0x14 }, { 0xf2, 0xf0 }, { 0xdc, 0x51 },
 };
 
 struct cn3927af_device {
 	struct i2c_client *client;
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_subdev sd;
-	struct regulator *vldo28;
+	struct regulator_bulk_data supplies[2];
 	struct mutex lock;
-	u16 current_pos;
-	bool needs_edlc;
+	unsigned int position;
+	unsigned int open_cnt;
 	bool powered;
 };
 
@@ -54,70 +59,103 @@ static inline struct cn3927af_device *sd_to_cn3927af(struct v4l2_subdev *sd)
 	return container_of(sd, struct cn3927af_device, sd);
 }
 
-static int cn3927af_write_raw16(struct i2c_client *client, u16 word)
+static int cn3927af_write_bytes(struct cn3927af_device *priv, const u8 *buf, int len)
 {
-	__be16 be = cpu_to_be16(word);
-	int ret = i2c_master_send(client, (const char *)&be, sizeof(be));
+	int ret = i2c_master_send(priv->client, buf, len);
 
-	return ret == sizeof(be) ? 0 : (ret < 0 ? ret : -EIO);
+	return ret == len ? 0 : (ret < 0 ? ret : -EIO);
 }
 
-static int cn3927af_write_pos_word(struct i2c_client *client, u16 pos)
+static int cn3927af_edlc_init(struct cn3927af_device *priv)
 {
-	__be16 be = cpu_to_be16(pos << 4);
-	int ret = i2c_master_send(client, (const char *)&be, sizeof(be));
+	int i, ret;
 
-	return ret == sizeof(be) ? 0 : (ret < 0 ? ret : -EIO);
-}
-
-static int cn3927af_edlc_mode(struct cn3927af_device *priv)
-{
-	unsigned int i;
-	int ret;
-
-	for (i = 0; i < ARRAY_SIZE(cn3927af_edlc_seq); i++) {
-		ret = cn3927af_write_raw16(priv->client, cn3927af_edlc_seq[i]);
+	for (i = 0; i < ARRAY_SIZE(cn3927af_edlc); i++) {
+		ret = cn3927af_write_bytes(priv, cn3927af_edlc[i], 2);
 		if (ret)
 			return ret;
+		usleep_range(1000, 2000);
 	}
 	return 0;
 }
 
-static int cn3927af_move(struct cn3927af_device *priv, u16 target)
+static int cn3927af_set_pos_locked(struct cn3927af_device *priv, unsigned int pos)
 {
+	u8 buf[2] = { pos >> 4, (pos & 0xf) << 4 };
 	int ret;
 
-	if (target > CN3927AF_MAX_POS)
+	if (pos > CN3927AF_MAX_POS)
 		return -EINVAL;
-
-	if (priv->needs_edlc) {
-		ret = cn3927af_edlc_mode(priv);
-		if (ret)
-			return ret;
-		priv->needs_edlc = false;
-	}
-
-	ret = cn3927af_write_pos_word(priv->client, target);
+	ret = cn3927af_write_bytes(priv, buf, 2);
 	if (ret)
 		return ret;
-
-	priv->current_pos = target;
+	usleep_range(20000, 21000);
+	priv->position = pos;
 	return 0;
+}
+
+static int cn3927af_read_pos_locked(struct cn3927af_device *priv, unsigned int *pos,
+				   u8 raw[2])
+{
+	int ret = i2c_master_recv(priv->client, raw, 2);
+
+	if (ret < 0)
+		return ret;
+	if (ret != 2)
+		return -EIO;
+	*pos = ((unsigned int)raw[0] << 4) | ((unsigned int)raw[1] >> 4);
+	return 0;
+}
+
+static int cn3927af_power_on_locked(struct cn3927af_device *priv)
+{
+	int ret;
+
+	if (priv->powered)
+		return 0;
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(priv->supplies), priv->supplies);
+	if (ret)
+		return ret;
+	usleep_range(5000, 6000);
+
+	ret = cn3927af_edlc_init(priv);
+	if (ret) {
+		regulator_bulk_disable(ARRAY_SIZE(priv->supplies), priv->supplies);
+		return ret;
+	}
+
+	priv->powered = true;
+	if (priv->position)
+		cn3927af_set_pos_locked(priv, priv->position);
+	return 0;
+}
+
+static void cn3927af_power_off_locked(struct cn3927af_device *priv)
+{
+	if (!priv->powered)
+		return;
+
+	cn3927af_set_pos_locked(priv, 0);
+	usleep_range(5000, 6000);
+	regulator_bulk_disable(ARRAY_SIZE(priv->supplies), priv->supplies);
+	priv->powered = false;
 }
 
 static int cn3927af_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct cn3927af_device *priv =
 		container_of(ctrl->handler, struct cn3927af_device, ctrls);
-	int ret;
+	int ret = 0;
+
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+		return -EINVAL;
 
 	mutex_lock(&priv->lock);
-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
-		ret = cn3927af_move(priv, ctrl->val);
-	else
-		ret = -EINVAL;
+	ret = cn3927af_power_on_locked(priv);
+	if (!ret)
+		ret = cn3927af_set_pos_locked(priv, ctrl->val);
 	mutex_unlock(&priv->lock);
-
 	return ret;
 }
 
@@ -127,14 +165,27 @@ static const struct v4l2_ctrl_ops cn3927af_ctrl_ops = {
 
 static int cn3927af_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	int ret = pm_runtime_resume_and_get(sd->dev);
+	struct cn3927af_device *priv = sd_to_cn3927af(sd);
+	int ret;
 
-	return ret < 0 ? ret : 0;
+	mutex_lock(&priv->lock);
+	ret = cn3927af_power_on_locked(priv);
+	if (!ret)
+		priv->open_cnt++;
+	mutex_unlock(&priv->lock);
+	return ret;
 }
 
 static int cn3927af_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put(sd->dev);
+	struct cn3927af_device *priv = sd_to_cn3927af(sd);
+
+	mutex_lock(&priv->lock);
+	if (priv->open_cnt)
+		priv->open_cnt--;
+	if (!priv->open_cnt)
+		cn3927af_power_off_locked(priv);
+	mutex_unlock(&priv->lock);
 	return 0;
 }
 
@@ -153,51 +204,134 @@ static const struct v4l2_subdev_ops cn3927af_ops = {
 	.core = &cn3927af_core_ops,
 };
 
-static int cn3927af_pm_suspend(struct device *dev)
+static ssize_t position_show(struct device *dev,
+			     struct device_attribute *attr, char *buf)
 {
-	struct i2c_client *client = to_i2c_client(dev);
-	struct cn3927af_device *priv = i2c_get_clientdata(client);
+	struct cn3927af_device *priv = dev_get_drvdata(dev);
+	unsigned int pos = 0;
+	u8 raw[2] = { 0, 0 };
 	int ret;
 
 	mutex_lock(&priv->lock);
-	ret = regulator_disable(priv->vldo28);
-	if (!ret) {
-		priv->powered = false;
-		priv->needs_edlc = true;
-	} else {
-		dev_err(dev, "failed to disable vldo28: %d\n", ret);
-	}
+	ret = cn3927af_power_on_locked(priv);
+	if (!ret)
+		ret = cn3927af_read_pos_locked(priv, &pos, raw);
 	mutex_unlock(&priv->lock);
-
-	return ret;
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%u\n", pos);
 }
 
-static int cn3927af_pm_resume(struct device *dev)
+static ssize_t position_store(struct device *dev,
+			      struct device_attribute *attr, const char *buf,
+			      size_t count)
 {
-	struct i2c_client *client = to_i2c_client(dev);
-	struct cn3927af_device *priv = i2c_get_clientdata(client);
+	struct cn3927af_device *priv = dev_get_drvdata(dev);
+	unsigned int pos;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &pos);
+	if (ret)
+		return ret;
+	if (pos > CN3927AF_MAX_POS)
+		return -EINVAL;
+
+	mutex_lock(&priv->lock);
+	ret = cn3927af_power_on_locked(priv);
+	if (!ret)
+		ret = cn3927af_set_pos_locked(priv, pos);
+	mutex_unlock(&priv->lock);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(position);
+
+static ssize_t position_raw_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct cn3927af_device *priv = dev_get_drvdata(dev);
+	unsigned int pos = 0;
+	u8 raw[2] = { 0, 0 };
 	int ret;
 
 	mutex_lock(&priv->lock);
-	if (!priv->powered) {
-		ret = regulator_enable(priv->vldo28);
-		if (ret) {
-			mutex_unlock(&priv->lock);
-			return ret;
-		}
-		usleep_range(12000, 14000);
-		priv->powered = true;
-		priv->needs_edlc = true;
-	}
+	ret = cn3927af_power_on_locked(priv);
+	if (!ret)
+		ret = cn3927af_read_pos_locked(priv, &pos, raw);
 	mutex_unlock(&priv->lock);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%u 0x%02x%02x\n", pos, raw[0], raw[1]);
+}
+static DEVICE_ATTR_RO(position_raw);
 
+static ssize_t power_state_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct cn3927af_device *priv = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", priv->powered ? 1 : 0);
+}
+
+static ssize_t power_state_store(struct device *dev,
+				 struct device_attribute *attr, const char *buf,
+				 size_t count)
+{
+	struct cn3927af_device *priv = dev_get_drvdata(dev);
+	unsigned int val;
+	int ret = 0;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	mutex_lock(&priv->lock);
+	if (val)
+		ret = cn3927af_power_on_locked(priv);
+	else
+		cn3927af_power_off_locked(priv);
+	mutex_unlock(&priv->lock);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(power_state);
+
+static struct attribute *cn3927af_attrs[] = {
+	&dev_attr_position.attr,
+	&dev_attr_position_raw.attr,
+	&dev_attr_power_state.attr,
+	NULL,
+};
+
+static const struct attribute_group cn3927af_attr_group = {
+	.attrs = cn3927af_attrs,
+};
+
+static int cn3927af_system_suspend(struct device *dev)
+{
+	struct cn3927af_device *priv = dev_get_drvdata(dev);
+
+	mutex_lock(&priv->lock);
+	cn3927af_power_off_locked(priv);
+	mutex_unlock(&priv->lock);
 	return 0;
+}
+
+static int cn3927af_system_resume(struct device *dev)
+{
+	struct cn3927af_device *priv = dev_get_drvdata(dev);
+	int ret = 0;
+
+	mutex_lock(&priv->lock);
+	if (priv->open_cnt)
+		ret = cn3927af_power_on_locked(priv);
+	mutex_unlock(&priv->lock);
+	return ret;
 }
 
 static int cn3927af_probe(struct i2c_client *client)
 {
 	struct cn3927af_device *priv;
 	struct v4l2_ctrl_handler *hdl;
+	unsigned int i;
 	int ret;
 
 	priv = devm_kzalloc(&client->dev, sizeof(*priv), GFP_KERNEL);
@@ -206,22 +340,23 @@ static int cn3927af_probe(struct i2c_client *client)
 
 	priv->client = client;
 	mutex_init(&priv->lock);
+	for (i = 0; i < ARRAY_SIZE(priv->supplies); i++)
+		priv->supplies[i].supply = cn3927af_supply_names[i];
 
-	priv->vldo28 = devm_regulator_get_optional(&client->dev, "vldo28");
-	if (PTR_ERR(priv->vldo28) == -ENODEV)
-		priv->vldo28 = devm_regulator_get_optional(&client->dev, "vcc");
-	if (IS_ERR(priv->vldo28))
-		return dev_err_probe(&client->dev, PTR_ERR(priv->vldo28),
-				     "missing vldo28-supply regulator\n");
+	ret = devm_regulator_bulk_get(&client->dev, ARRAY_SIZE(priv->supplies),
+				     priv->supplies);
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "failed to get supplies\n");
 
 	v4l2_i2c_subdev_init(&priv->sd, client, &cn3927af_ops);
+	i2c_set_clientdata(client, priv);
 	priv->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
 	priv->sd.internal_ops = &cn3927af_int_ops;
 
 	hdl = &priv->ctrls;
 	v4l2_ctrl_handler_init(hdl, 1);
 	v4l2_ctrl_new_std(hdl, &cn3927af_ctrl_ops, V4L2_CID_FOCUS_ABSOLUTE,
-			  0, CN3927AF_MAX_POS, CN3927AF_STEP, 0);
+			  0, CN3927AF_MAX_POS, 1, 0);
 	if (hdl->error) {
 		ret = hdl->error;
 		goto err_ctrls;
@@ -237,10 +372,13 @@ static int cn3927af_probe(struct i2c_client *client)
 	if (ret)
 		goto err_entity;
 
-	pm_runtime_set_active(&client->dev);
-	pm_runtime_enable(&client->dev);
-	pm_runtime_idle(&client->dev);
+	ret = devm_device_add_group(&client->dev, &cn3927af_attr_group);
+	if (ret) {
+		v4l2_async_unregister_subdev(&priv->sd);
+		goto err_entity;
+	}
 
+	dev_info(&client->dev, "CN3927AF V4L2 lens subdev registered (0..1023)\n");
 	return 0;
 
 err_entity:
@@ -252,13 +390,11 @@ err_ctrls:
 
 static void cn3927af_remove(struct i2c_client *client)
 {
-	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-	struct cn3927af_device *priv = sd_to_cn3927af(sd);
+	struct cn3927af_device *priv = dev_get_drvdata(&client->dev);
 
-	pm_runtime_disable(&client->dev);
-	if (!pm_runtime_status_suspended(&client->dev))
-		regulator_disable(priv->vldo28);
-	pm_runtime_set_suspended(&client->dev);
+	mutex_lock(&priv->lock);
+	cn3927af_power_off_locked(priv);
+	mutex_unlock(&priv->lock);
 
 	v4l2_async_unregister_subdev(&priv->sd);
 	v4l2_ctrl_handler_free(&priv->ctrls);
@@ -266,8 +402,7 @@ static void cn3927af_remove(struct i2c_client *client)
 }
 
 static const struct dev_pm_ops cn3927af_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(cn3927af_pm_suspend, cn3927af_pm_resume)
-	SET_RUNTIME_PM_OPS(cn3927af_pm_suspend, cn3927af_pm_resume, NULL)
+	SET_SYSTEM_SLEEP_PM_OPS(cn3927af_system_suspend, cn3927af_system_resume)
 };
 
 static const struct i2c_device_id cn3927af_id_table[] = {
@@ -294,5 +429,6 @@ static struct i2c_driver cn3927af_i2c_driver = {
 };
 module_i2c_driver(cn3927af_i2c_driver);
 
-MODULE_DESCRIPTION("CN3927AF voice coil motor V4L2 driver (with EDLC sequence)");
+MODULE_AUTHOR("Dandelion Linux bring-up (based on MT6765 stock & phhusson GPL drivers)");
+MODULE_DESCRIPTION("ChipNext CN3927AF VCM lens driver (V4L2 subdev)");
 MODULE_LICENSE("GPL");

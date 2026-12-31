@@ -7,7 +7,10 @@
  * 16-bit reg addr. Tables write 16-bit data (4-byte msg); 0x020D and 0x0213 write 1-byte data.
  * Raw chip ID at 0x0716/0x0717 is 0x1337 (stock _II adds +1, _III adds +2 in return_sensor_id).
  * Preview MIPI 720Mbps x 4Lane -> link_freq=360MHz DDR, pixel_rate=288MHz, HTS=2880, VTS=3322 (30.10fps).
- * analogue_gain ctrl uses stock BASEGAIN=64 scale (64=1x, reg_gain=gain/4-16).
+ * Full-res capture MIPI 1440Mbps x 4Lane -> link_freq=720MHz DDR, pixel_rate=576MHz, HTS=5760, VTS=3333 (30.00fps).
+ * Per-mode HTS = stock linelength * mipi_pixel_rate / stock pclk keeps the stock 10us line time.
+ * analogue_gain ctrl uses stock BASEGAIN=64 scale (64=1x, reg_gain=gain/4-16); gain/shutter
+ * registers are identical across all stock modes.
  *
  * DT supplies: "avdd", "dovdd", "dvdd"
  * DT clocks: "mclk" (top CAMTG selector), "camtg" (CAMSYS CAMTG gate)
@@ -34,48 +37,38 @@
 
 #define HI1337_MBUS_CODE		MEDIA_BUS_FMT_SGRBG10_1X10
 #define HI1337_LANES		4
-#define HI1337_LINK_FREQ		360000000ULL
-#define HI1337_PIXEL_RATE		288000000ULL
 #define HI1337_CHIP_ID		0x1337
 #define HI1337_MARGIN		7
-#define HI1337_MODE_WIDTH		2104
-#define HI1337_MODE_HEIGHT		1560
+#define HI1337_NATIVE_WIDTH	4208
+#define HI1337_NATIVE_HEIGHT	3120
 #define HI1337_VTS_MAX		65535
 #define HI1337_EXP_MIN		7
-#define HI1337_EXP_DEF		1661
-#define HI1337_VBLANK_MIN		1762
-#define HI1337_VBLANK_MAX		63975
+/*
+ * Link frequency menu: 240 MHz (hs_video, 480Mbps x4), 360 MHz (preview and
+ * slim_video, 720Mbps x4), 720 MHz (capture_30fps/capture_15fps/custom1,
+ * 1440Mbps x4), all DDR. pixel_rate = link_freq * 2 * lanes / bpp(10).
+ */
+#define HI1337_LINK_FREQ_240MHZ	240000000ULL
+#define HI1337_LINK_FREQ_360MHZ	360000000ULL
+#define HI1337_LINK_FREQ_720MHZ	720000000ULL
+#define HI1337_PIXEL_RATE_MAX	(HI1337_LINK_FREQ_720MHZ * 2 * HI1337_LANES / 10)
 #define HI1337_GAIN_MIN		64
 #define HI1337_GAIN_MAX		1024
 #define HI1337_GAIN_STEP		4
 #define HI1337_GAIN_DEF		64
 #define HI1337_VBLANK_STEP		1
 
-struct hi1337_mode {
-	u32 width;
-	u32 height;
-	u32 hts_def;
-	u32 vts_def;
-	u64 pixel_rate;
-	u64 link_freq;
-};
-
-static const struct hi1337_mode hi1337_modes[] = {
-	{
-		.width = HI1337_MODE_WIDTH,
-		.height = HI1337_MODE_HEIGHT,
-		.hts_def = 2880,
-		.vts_def = 3322,
-		.pixel_rate = HI1337_PIXEL_RATE,
-		.link_freq = HI1337_LINK_FREQ,
-	},
-};
-
+/*
+ * Register tables below are emitted by scripts/gen_hi1337_modes.py from the
+ * verbatim stock 4.19 tables extracted into g2-driver/modes/hi1337_419_all_tables.c
+ * and cross-checked against hynix_hi1337_i_Sensor.c. Do not hand-edit.
+ */
 struct reg16 {
 	u16 reg;
 	u16 val;
 };
 
+/* @HI1337_REG_TABLES_BEGIN@ */
 static const struct reg16 hi1337_init_regs[] = {
 	{ 0x0790, 0x0100 }, { 0x2000, 0x0000 }, { 0x2002, 0x0058 }, { 0x2006, 0x40b2 },
 	{ 0x2008, 0xb05c }, { 0x200a, 0x8446 }, { 0x200c, 0x40b2 }, { 0x200e, 0xb082 },
@@ -466,7 +459,272 @@ static const struct reg16 hi1337_preview_regs[] = {
 	{ 0x160a, 0x1200 }, { 0x160c, 0x001a }, { 0x160e, 0x0d80 },
 };
 
+static const struct reg16 hi1337_capture_30fps_regs[] = {
+	{ 0x0b00, 0x0000 }, { 0x0204, 0x0000 }, { 0x0206, 0x02d0 }, { 0x020a, 0x0d01 },
+	{ 0x020e, 0x0d05 }, { 0x0214, 0x0200 }, { 0x0216, 0x0200 }, { 0x0218, 0x0200 },
+	{ 0x021a, 0x0200 }, { 0x0224, 0x002e }, { 0x022a, 0x0017 }, { 0x022c, 0x0e1f },
+	{ 0x022e, 0x0c61 }, { 0x0234, 0x1111 }, { 0x0236, 0x1111 }, { 0x0238, 0x1111 },
+	{ 0x023a, 0x1111 }, { 0x0248, 0x0100 }, { 0x0250, 0x0000 }, { 0x0252, 0x0006 },
+	{ 0x0254, 0x0000 }, { 0x0256, 0x0000 }, { 0x0258, 0x0000 }, { 0x025a, 0x0000 },
+	{ 0x025c, 0x0000 }, { 0x025e, 0x0202 }, { 0x0440, 0x0032 }, { 0x0f00, 0x0000 },
+	{ 0x0f04, 0x0008 }, { 0x0b02, 0x0100 }, { 0x0b04, 0x00dc }, { 0x0b12, 0x1070 },
+	{ 0x0b14, 0x0c30 }, { 0x0b20, 0x0100 }, { 0x1100, 0x1100 }, { 0x1108, 0x0202 },
+	{ 0x1118, 0x0000 }, { 0x0a10, 0xb040 }, { 0x0c14, 0x0008 }, { 0x0c18, 0x1070 },
+	{ 0x0c1a, 0x0c30 }, { 0x0730, 0x0001 }, { 0x0732, 0x0000 }, { 0x0734, 0x0300 },
+	{ 0x0736, 0x0060 }, { 0x0738, 0x0003 }, { 0x073c, 0x0700 }, { 0x0740, 0x0000 },
+	{ 0x0742, 0x0000 }, { 0x0744, 0x0300 }, { 0x0746, 0x00b4 }, { 0x0748, 0x0002 },
+	{ 0x074a, 0x0900 }, { 0x074c, 0x0000 }, { 0x074e, 0x0100 }, { 0x0750, 0x0000 },
+	{ 0x1200, 0x0b46 }, { 0x1202, 0x1e00 }, { 0x120e, 0x6027 }, { 0x1210, 0x8027 },
+	{ 0x1000, 0x0300 }, { 0x1002, 0xc311 }, { 0x1004, 0x2bb0 }, { 0x1010, 0x0d39 },
+	{ 0x1012, 0x0181 }, { 0x1014, 0x0020 }, { 0x1016, 0x0020 }, { 0x101a, 0x0020 },
+	{ 0x1020, 0xc10b }, { 0x1022, 0x0c31 }, { 0x1024, 0x030c }, { 0x1026, 0x1410 },
+	{ 0x1028, 0x1c0e }, { 0x102a, 0x140a }, { 0x102c, 0x2200 }, { 0x1038, 0x0000 },
+	{ 0x103e, 0x0001 }, { 0x1042, 0x0008 }, { 0x1044, 0x0120 }, { 0x1046, 0x01b0 },
+	{ 0x1048, 0x0090 }, { 0x1066, 0x0d75 }, { 0x1600, 0x0000 }, { 0x1608, 0x0020 },
+	{ 0x160a, 0x1200 }, { 0x160c, 0x001a }, { 0x160e, 0x0d80 },
+};
 
+#if defined(HI1337_ENABLE_EXTRA_MODES) && HI1337_ENABLE_EXTRA_MODES
+
+static const struct reg16 hi1337_capture_15fps_regs[] = {
+	{ 0x0b00, 0x0000 }, { 0x0204, 0x0000 }, { 0x0206, 0x02d0 }, { 0x020a, 0x19da },
+	{ 0x020e, 0x19de }, { 0x0214, 0x0200 }, { 0x0216, 0x0200 }, { 0x0218, 0x0200 },
+	{ 0x021a, 0x0200 }, { 0x0224, 0x002e }, { 0x022a, 0x0017 }, { 0x022c, 0x0e1f },
+	{ 0x022e, 0x0c61 }, { 0x0234, 0x1111 }, { 0x0236, 0x1111 }, { 0x0238, 0x1111 },
+	{ 0x023a, 0x1111 }, { 0x0248, 0x0100 }, { 0x0250, 0x0000 }, { 0x0252, 0x0006 },
+	{ 0x0254, 0x0000 }, { 0x0256, 0x0000 }, { 0x0258, 0x0000 }, { 0x025a, 0x0000 },
+	{ 0x025c, 0x0000 }, { 0x025e, 0x0202 }, { 0x0440, 0x0032 }, { 0x0f00, 0x0000 },
+	{ 0x0f04, 0x0008 }, { 0x0b02, 0x0100 }, { 0x0b04, 0x00dc }, { 0x0b12, 0x1070 },
+	{ 0x0b14, 0x0c30 }, { 0x0b20, 0x0100 }, { 0x1100, 0x1100 }, { 0x1108, 0x0202 },
+	{ 0x1118, 0x0000 }, { 0x0a10, 0xb040 }, { 0x0c14, 0x0008 }, { 0x0c18, 0x1070 },
+	{ 0x0c1a, 0x0c30 }, { 0x0730, 0x0001 }, { 0x0732, 0x0000 }, { 0x0734, 0x0300 },
+	{ 0x0736, 0x0060 }, { 0x0738, 0x0003 }, { 0x073c, 0x0700 }, { 0x0740, 0x0000 },
+	{ 0x0742, 0x0000 }, { 0x0744, 0x0300 }, { 0x0746, 0x00b4 }, { 0x0748, 0x0002 },
+	{ 0x074a, 0x0900 }, { 0x074c, 0x0000 }, { 0x074e, 0x0100 }, { 0x0750, 0x0000 },
+	{ 0x1200, 0x0926 }, { 0x1202, 0x0e00 }, { 0x120e, 0x6027 }, { 0x1210, 0x8027 },
+	{ 0x1000, 0x0300 }, { 0x1002, 0xc311 }, { 0x1004, 0x2bb0 }, { 0x1010, 0x0d39 },
+	{ 0x1012, 0x0181 }, { 0x1014, 0x0020 }, { 0x1016, 0x0020 }, { 0x101a, 0x0020 },
+	{ 0x1020, 0xc10b }, { 0x1022, 0x0c31 }, { 0x1024, 0x030c }, { 0x1026, 0x1410 },
+	{ 0x1028, 0x1c0e }, { 0x102a, 0x140a }, { 0x102c, 0x2200 }, { 0x1038, 0x0000 },
+	{ 0x103e, 0x0001 }, { 0x1042, 0x0008 }, { 0x1044, 0x0120 }, { 0x1046, 0x01b0 },
+	{ 0x1048, 0x0090 }, { 0x1066, 0x0d75 }, { 0x1600, 0x0000 }, { 0x1608, 0x0020 },
+	{ 0x160a, 0x1200 }, { 0x160c, 0x001a }, { 0x160e, 0x0d80 },
+};
+
+#endif
+
+#if defined(HI1337_ENABLE_EXTRA_MODES) && HI1337_ENABLE_EXTRA_MODES
+
+static const struct reg16 hi1337_hs_video_regs[] = {
+	{ 0x0b00, 0x0000 }, { 0x0204, 0x0000 }, { 0x0206, 0x02d0 }, { 0x020a, 0x033d },
+	{ 0x020e, 0x0341 }, { 0x0214, 0x0200 }, { 0x0216, 0x0200 }, { 0x0218, 0x0200 },
+	{ 0x021a, 0x0200 }, { 0x0224, 0x020a }, { 0x022a, 0x0017 }, { 0x022c, 0x0e3d },
+	{ 0x022e, 0x0a83 }, { 0x0234, 0x1111 }, { 0x0236, 0x3333 }, { 0x0238, 0x3333 },
+	{ 0x023a, 0x1133 }, { 0x0248, 0x0100 }, { 0x0250, 0x0000 }, { 0x0252, 0x0006 },
+	{ 0x0254, 0x0000 }, { 0x0256, 0x0000 }, { 0x0258, 0x0000 }, { 0x025a, 0x0000 },
+	{ 0x025c, 0x0000 }, { 0x025e, 0x0202 }, { 0x0440, 0x0032 }, { 0x0f00, 0x0800 },
+	{ 0x0f04, 0x0040 }, { 0x0b02, 0x0100 }, { 0x0b04, 0x00fc }, { 0x0b12, 0x0500 },
+	{ 0x0b14, 0x02d0 }, { 0x0b20, 0x0300 }, { 0x1100, 0x1100 }, { 0x1108, 0x0002 },
+	{ 0x1118, 0x02a2 }, { 0x0a10, 0xb040 }, { 0x0c14, 0x00c0 }, { 0x0c18, 0x0f00 },
+	{ 0x0c1a, 0x02d0 }, { 0x0730, 0x0001 }, { 0x0732, 0x0000 }, { 0x0734, 0x0300 },
+	{ 0x0736, 0x0060 }, { 0x0738, 0x0003 }, { 0x073c, 0x0700 }, { 0x0740, 0x0000 },
+	{ 0x0742, 0x0000 }, { 0x0744, 0x0300 }, { 0x0746, 0x00b4 }, { 0x0748, 0x0002 },
+	{ 0x074a, 0x0900 }, { 0x074c, 0x0200 }, { 0x074e, 0x0100 }, { 0x0750, 0x0000 },
+	{ 0x1200, 0x0926 }, { 0x1202, 0x0e00 }, { 0x120e, 0x6027 }, { 0x1210, 0x8027 },
+	{ 0x1000, 0x0300 }, { 0x1002, 0xc311 }, { 0x1004, 0x2bb0 }, { 0x1010, 0x0456 },
+	{ 0x1012, 0x0097 }, { 0x1014, 0x0020 }, { 0x1016, 0x0020 }, { 0x101a, 0x0020 },
+	{ 0x1020, 0xc104 }, { 0x1022, 0x0512 }, { 0x1024, 0x0305 }, { 0x1026, 0x0808 },
+	{ 0x1028, 0x0d06 }, { 0x102a, 0x0705 }, { 0x102c, 0x0d00 }, { 0x1038, 0x0000 },
+	{ 0x103e, 0x0201 }, { 0x1042, 0x0008 }, { 0x1044, 0x0120 }, { 0x1046, 0x01b0 },
+	{ 0x1048, 0x0090 }, { 0x1066, 0x046a }, { 0x1600, 0x0000 }, { 0x1608, 0x0020 },
+	{ 0x160a, 0x1200 }, { 0x160c, 0x001a }, { 0x160e, 0x0d80 },
+};
+
+#endif
+
+#if defined(HI1337_ENABLE_EXTRA_MODES) && HI1337_ENABLE_EXTRA_MODES
+
+static const struct reg16 hi1337_slim_video_regs[] = {
+	{ 0x0b00, 0x0000 }, { 0x0204, 0x0200 }, { 0x0206, 0x02d0 }, { 0x020a, 0x067e },
+	{ 0x020e, 0x0682 }, { 0x0214, 0x0200 }, { 0x0216, 0x0200 }, { 0x0218, 0x0200 },
+	{ 0x021a, 0x0200 }, { 0x0224, 0x020c }, { 0x022a, 0x0015 }, { 0x022c, 0x0e2d },
+	{ 0x022e, 0x0a81 }, { 0x0234, 0x3311 }, { 0x0236, 0x3311 }, { 0x0238, 0x3311 },
+	{ 0x023a, 0x2222 }, { 0x0248, 0x0100 }, { 0x0250, 0x0000 }, { 0x0252, 0x0006 },
+	{ 0x0254, 0x0000 }, { 0x0256, 0x0000 }, { 0x0258, 0x0000 }, { 0x025a, 0x0000 },
+	{ 0x025c, 0x0000 }, { 0x025e, 0x0202 }, { 0x0440, 0x0032 }, { 0x0f00, 0x0400 },
+	{ 0x0f04, 0x0060 }, { 0x0b02, 0x0100 }, { 0x0b04, 0x00fc }, { 0x0b12, 0x0780 },
+	{ 0x0b14, 0x0438 }, { 0x0b20, 0x0200 }, { 0x1100, 0x1100 }, { 0x1108, 0x0002 },
+	{ 0x1118, 0x02a4 }, { 0x0a10, 0xb070 }, { 0x0c14, 0x00c0 }, { 0x0c18, 0x0f00 },
+	{ 0x0c1a, 0x0438 }, { 0x0730, 0x0001 }, { 0x0732, 0x0000 }, { 0x0734, 0x0300 },
+	{ 0x0736, 0x0060 }, { 0x0738, 0x0003 }, { 0x073c, 0x0700 }, { 0x0740, 0x0000 },
+	{ 0x0742, 0x0000 }, { 0x0744, 0x0300 }, { 0x0746, 0x00b4 }, { 0x0748, 0x0002 },
+	{ 0x074a, 0x0900 }, { 0x074c, 0x0100 }, { 0x074e, 0x0100 }, { 0x0750, 0x0000 },
+	{ 0x1200, 0x0926 }, { 0x1202, 0x0e00 }, { 0x120e, 0x6027 }, { 0x1210, 0x8027 },
+	{ 0x1000, 0x0300 }, { 0x1002, 0xc311 }, { 0x1004, 0x2bb0 }, { 0x1010, 0x0690 },
+	{ 0x1012, 0x00ee }, { 0x1014, 0x0020 }, { 0x1016, 0x0020 }, { 0x101a, 0x0020 },
+	{ 0x1020, 0xc106 }, { 0x1022, 0x0618 }, { 0x1024, 0x0306 }, { 0x1026, 0x0a0a },
+	{ 0x1028, 0x1008 }, { 0x102a, 0x0a05 }, { 0x102c, 0x1200 }, { 0x1038, 0x0000 },
+	{ 0x103e, 0x0101 }, { 0x1042, 0x0008 }, { 0x1044, 0x0120 }, { 0x1046, 0x01b0 },
+	{ 0x1048, 0x0090 }, { 0x1066, 0x06ae }, { 0x1600, 0x0400 }, { 0x1608, 0x0020 },
+	{ 0x160a, 0x1200 }, { 0x160c, 0x001a }, { 0x160e, 0x0d80 },
+};
+
+#endif
+
+#if defined(HI1337_ENABLE_EXTRA_MODES) && HI1337_ENABLE_EXTRA_MODES
+
+static const struct reg16 hi1337_custom1_24fps_regs[] = {
+	{ 0x0b00, 0x0000 }, { 0x0204, 0x0000 }, { 0x0206, 0x02d0 }, { 0x020a, 0x1031 },
+	{ 0x020e, 0x1035 }, { 0x0214, 0x0200 }, { 0x0216, 0x0200 }, { 0x0218, 0x0200 },
+	{ 0x021a, 0x0200 }, { 0x0224, 0x017e }, { 0x022a, 0x0017 }, { 0x022c, 0x0e1f },
+	{ 0x022e, 0x0b11 }, { 0x0234, 0x1111 }, { 0x0236, 0x1111 }, { 0x0238, 0x1111 },
+	{ 0x023a, 0x1111 }, { 0x0248, 0x0100 }, { 0x0250, 0x0000 }, { 0x0252, 0x0006 },
+	{ 0x0254, 0x0000 }, { 0x0256, 0x0000 }, { 0x0258, 0x0000 }, { 0x025a, 0x0000 },
+	{ 0x025c, 0x0000 }, { 0x025e, 0x0202 }, { 0x0440, 0x0032 }, { 0x0f00, 0x0000 },
+	{ 0x0f04, 0x01e0 }, { 0x0b02, 0x0100 }, { 0x0b04, 0x00dc }, { 0x0b12, 0x0cc0 },
+	{ 0x0b14, 0x0990 }, { 0x0b20, 0x0100 }, { 0x1100, 0x1100 }, { 0x1108, 0x0002 },
+	{ 0x1118, 0x0216 }, { 0x0a10, 0xb040 }, { 0x0c14, 0x01e0 }, { 0x0c18, 0x0cc0 },
+	{ 0x0c1a, 0x0990 }, { 0x0730, 0x0001 }, { 0x0732, 0x0000 }, { 0x0734, 0x0300 },
+	{ 0x0736, 0x0060 }, { 0x0738, 0x0003 }, { 0x073c, 0x0700 }, { 0x0740, 0x0000 },
+	{ 0x0742, 0x0000 }, { 0x0744, 0x0300 }, { 0x0746, 0x00b4 }, { 0x0748, 0x0002 },
+	{ 0x074a, 0x0900 }, { 0x074c, 0x0000 }, { 0x074e, 0x0100 }, { 0x0750, 0x0000 },
+	{ 0x1200, 0x0926 }, { 0x1202, 0x0e00 }, { 0x120e, 0x6027 }, { 0x1210, 0x8027 },
+	{ 0x1000, 0x0300 }, { 0x1002, 0xc311 }, { 0x1004, 0x2bb0 }, { 0x1010, 0x0d39 },
+	{ 0x1012, 0x02a8 }, { 0x1014, 0x0020 }, { 0x1016, 0x0020 }, { 0x101a, 0x0020 },
+	{ 0x1020, 0xc10b }, { 0x1022, 0x0c31 }, { 0x1024, 0x030c }, { 0x1026, 0x1410 },
+	{ 0x1028, 0x1c0e }, { 0x102a, 0x140a }, { 0x102c, 0x2200 }, { 0x1038, 0x0000 },
+	{ 0x103e, 0x0001 }, { 0x1042, 0x0008 }, { 0x1044, 0x0120 }, { 0x1046, 0x01b0 },
+	{ 0x1048, 0x0090 }, { 0x1066, 0x0d75 }, { 0x1600, 0x0000 }, { 0x1608, 0x0020 },
+	{ 0x160a, 0x1200 }, { 0x160c, 0x001a }, { 0x160e, 0x0d80 },
+};
+
+#endif
+/* @HI1337_REG_TABLES_END@ */
+
+struct hi1337_mode {
+	u32 width;
+	u32 height;
+	u32 hts_def;
+	u32 vts_def;
+	u32 exp_def;
+	u32 crop_left;
+	u32 crop_top;
+	u32 crop_width;
+	u32 crop_height;
+	u64 pixel_rate;
+	u8 link_freq_idx;
+	const struct reg16 *regs;
+	u32 num_regs;
+	const char *name;
+};
+
+/*
+ * Default mode set is deliberately limited to two modes. The simple pipeline
+ * selects the smallest sensor mode whose processed output can serve all
+ * streams, so exposing a 1920x1080 mode here would make the 1280x960 preview
+ * select slim_video instead of the known-good 2104x1560 preview mode.
+ * Extra stock modes are available with -DHI1337_ENABLE_EXTRA_MODES=1.
+ */
+static const struct hi1337_mode hi1337_modes[] = {
+	{
+		.name = "preview_2104x1560_30fps",
+		.width = 2104,
+		.height = 1560,
+		.hts_def = 2880,
+		.vts_def = 3322,
+		.exp_def = 1661,
+		.crop_left = 0,
+		.crop_top = 0,
+		.crop_width = 2104,
+		.crop_height = 1560,
+		.pixel_rate = 288000000ULL,
+		.link_freq_idx = 1,
+		.regs = hi1337_preview_regs,
+		.num_regs = ARRAY_SIZE(hi1337_preview_regs),
+	},
+	{
+		.name = "capture_4208x3120_30fps",
+		.width = 4208,
+		.height = 3120,
+		.hts_def = 5760,
+		.vts_def = 3333,
+		.exp_def = 1666,
+		.crop_left = 0,
+		.crop_top = 0,
+		.crop_width = 4208,
+		.crop_height = 3120,
+		.pixel_rate = 576000000ULL,
+		.link_freq_idx = 2,
+		.regs = hi1337_capture_30fps_regs,
+		.num_regs = ARRAY_SIZE(hi1337_capture_30fps_regs),
+	},
+#if defined(HI1337_ENABLE_EXTRA_MODES) && HI1337_ENABLE_EXTRA_MODES
+	{
+		.name = "capture_4208x3120_15fps",
+		.width = 4208,
+		.height = 3120,
+		.hts_def = 5760,
+		.vts_def = 6622,
+		.exp_def = 3311,
+		.crop_left = 0,
+		.crop_top = 0,
+		.crop_width = 4208,
+		.crop_height = 3120,
+		.pixel_rate = 576000000ULL,
+		.link_freq_idx = 2,
+		.regs = hi1337_capture_15fps_regs,
+		.num_regs = ARRAY_SIZE(hi1337_capture_15fps_regs),
+	},
+	{
+		.name = "hs_video_1280x720_120fps",
+		.width = 1280,
+		.height = 720,
+		.hts_def = 1920,
+		.vts_def = 833,
+		.exp_def = 416,
+		.crop_left = 824,
+		.crop_top = 600,
+		.crop_width = 2560,
+		.crop_height = 1920,
+		.pixel_rate = 192000000ULL,
+		.link_freq_idx = 0,
+		.regs = hi1337_hs_video_regs,
+		.num_regs = ARRAY_SIZE(hi1337_hs_video_regs),
+	},
+	{
+		.name = "slim_video_1920x1080_60fps",
+		.width = 1920,
+		.height = 1080,
+		.hts_def = 2880,
+		.vts_def = 1666,
+		.exp_def = 833,
+		.crop_left = 184,
+		.crop_top = 480,
+		.crop_width = 3840,
+		.crop_height = 2160,
+		.pixel_rate = 288000000ULL,
+		.link_freq_idx = 1,
+		.regs = hi1337_slim_video_regs,
+		.num_regs = ARRAY_SIZE(hi1337_slim_video_regs),
+	},
+	{
+		.name = "custom1_3264x2448_24fps",
+		.width = 3264,
+		.height = 2448,
+		.hts_def = 5760,
+		.vts_def = 4149,
+		.exp_def = 2074,
+		.crop_left = 0,
+		.crop_top = 0,
+		.crop_width = 4208,
+		.crop_height = 3120,
+		.pixel_rate = 576000000ULL,
+		.link_freq_idx = 2,
+		.regs = hi1337_custom1_24fps_regs,
+		.num_regs = ARRAY_SIZE(hi1337_custom1_24fps_regs),
+	},
+#endif
+};
 
 enum hi1337_pw_pin {
 	PIN_DOVDD = 0,
@@ -523,6 +781,9 @@ struct hi1337_sensor {
 
 	struct v4l2_ctrl *ctrl_exposure;
 	struct v4l2_ctrl *ctrl_vblank;
+	struct v4l2_ctrl *ctrl_hblank;
+	struct v4l2_ctrl *ctrl_pixel_rate;
+	struct v4l2_ctrl *ctrl_link_freq;
 };
 
 static inline struct hi1337_sensor *to_hi1337(struct v4l2_subdev *sd)
@@ -878,10 +1139,13 @@ static int hi1337_stream_on(struct hi1337_sensor *s)
 {
 	int ret;
 
+	dev_dbg(s->dev, "stream on: %s (%ux%u) hts=%u vts=%u\n",
+		s->cur_mode->name, s->cur_mode->width, s->cur_mode->height,
+		s->cur_mode->hts_def, s->cur_vts);
 	ret = hi1337_write_table(s, hi1337_init_regs, ARRAY_SIZE(hi1337_init_regs));
 	if (ret)
 		return ret;
-	ret = hi1337_write_table(s, hi1337_preview_regs, ARRAY_SIZE(hi1337_preview_regs));
+	ret = hi1337_write_table(s, s->cur_mode->regs, s->cur_mode->num_regs);
 	if (ret)
 		return ret;
 
@@ -992,7 +1256,8 @@ static int hi1337_s_ctrl(struct v4l2_ctrl *ctrl)
 		s->cur_gain = ctrl->val;
 		break;
 	case V4L2_CID_VBLANK:
-		if (ctrl->val < HI1337_VBLANK_MIN || ctrl->val > HI1337_VBLANK_MAX)
+		if (ctrl->val < (int)(s->cur_mode->vts_def - s->cur_mode->height) ||
+		    ctrl->val > (int)(HI1337_VTS_MAX - s->cur_mode->height))
 			return -ERANGE;
 		old_vts = s->cur_vts;
 		old_exp = s->cur_exp;
@@ -1026,6 +1291,15 @@ static int hi1337_s_ctrl(struct v4l2_ctrl *ctrl)
 			return ret;
 		}
 		break;
+	/*
+	 * Read-only mode parameters: values change in hi1337_set_fmt() and
+	 * only need to be accepted here (the simple pipeline reads them back
+	 * through getControls after set_fmt returns).
+	 */
+	case V4L2_CID_LINK_FREQ:
+	case V4L2_CID_PIXEL_RATE:
+	case V4L2_CID_HBLANK:
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -1046,12 +1320,15 @@ static int hi1337_enum_frame_size(struct v4l2_subdev *sd,
 			       struct v4l2_subdev_state *state,
 			       struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index || fse->code != HI1337_MBUS_CODE)
+	const struct hi1337_mode *mode;
+
+	if (fse->code != HI1337_MBUS_CODE || fse->index >= ARRAY_SIZE(hi1337_modes))
 		return -EINVAL;
-	fse->min_width = HI1337_MODE_WIDTH;
-	fse->max_width = HI1337_MODE_WIDTH;
-	fse->min_height = HI1337_MODE_HEIGHT;
-	fse->max_height = HI1337_MODE_HEIGHT;
+	mode = &hi1337_modes[fse->index];
+	fse->min_width = mode->width;
+	fse->max_width = mode->width;
+	fse->min_height = mode->height;
+	fse->max_height = mode->height;
 	return 0;
 }
 
@@ -1061,8 +1338,9 @@ static int hi1337_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *stat
 	struct hi1337_sensor *s = to_hi1337(sd);
 	const struct hi1337_mode *mode;
 	struct v4l2_mbus_framefmt *mf;
+	s64 hblank, vblank_min, vblank_max;
 
-	mode = v4l2_find_nearest_size(hi1337_modes, ARRAY_SIZE(hi1337_modes),
+	mode = (const struct hi1337_mode *)v4l2_find_nearest_size(hi1337_modes, ARRAY_SIZE(hi1337_modes),
 				      width, height,
 				      fmt->format.width, fmt->format.height);
 	fmt->format.code = HI1337_MBUS_CODE;
@@ -1077,8 +1355,35 @@ static int hi1337_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *stat
 	mf = v4l2_subdev_state_get_format(state, 0);
 	*mf = fmt->format;
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE)
-		s->cur_mode = mode;
+	if (fmt->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+		return 0;
+	if (s->streaming)
+		return -EBUSY;
+
+	/*
+	 * The simple pipeline probes every enumerated size with ActiveFormat
+	 * set_fmt calls, then configures the chosen mode. Keep the read-only
+	 * mode controls and the mode-dependent ranges in sync each time.
+	 * Called with s->mutex held (handler lock / state lock), so only the
+	 * unlocked __v4l2_ctrl_* helpers may be used here.
+	 */
+	s->cur_mode = mode;
+	s->cur_vts = mode->vts_def;
+	s->cur_exp = mode->exp_def;
+
+	hblank = (s64)mode->hts_def - (s64)mode->width;
+	vblank_min = (s64)mode->vts_def - (s64)mode->height;
+	vblank_max = (s64)HI1337_VTS_MAX - (s64)mode->height;
+
+	__v4l2_ctrl_s_ctrl(s->ctrl_link_freq, mode->link_freq_idx);
+	__v4l2_ctrl_s_ctrl_int64(s->ctrl_pixel_rate, mode->pixel_rate);
+	__v4l2_ctrl_modify_range(s->ctrl_hblank, hblank, hblank, 1, hblank);
+	__v4l2_ctrl_modify_range(s->ctrl_vblank, vblank_min, vblank_max,
+				 HI1337_VBLANK_STEP, vblank_min);
+	__v4l2_ctrl_s_ctrl(s->ctrl_vblank, (s32)vblank_min);
+	__v4l2_ctrl_modify_range(s->ctrl_exposure, HI1337_EXP_MIN,
+				 (s64)mode->vts_def - HI1337_MARGIN, 1, mode->exp_def);
+	__v4l2_ctrl_s_ctrl(s->ctrl_exposure, mode->exp_def);
 	return 0;
 }
 
@@ -1087,8 +1392,8 @@ static int hi1337_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *s
 	struct v4l2_mbus_framefmt *mf = v4l2_subdev_state_get_format(state, 0);
 
 	mf->code = HI1337_MBUS_CODE;
-	mf->width = HI1337_MODE_WIDTH;
-	mf->height = HI1337_MODE_HEIGHT;
+	mf->width = hi1337_modes[0].width;
+	mf->height = hi1337_modes[0].height;
 	mf->field = V4L2_FIELD_NONE;
 	mf->colorspace = V4L2_COLORSPACE_SRGB;
 	mf->xfer_func = V4L2_XFER_FUNC_DEFAULT;
@@ -1105,11 +1410,42 @@ static const struct v4l2_subdev_video_ops hi1337_video_ops = {
 	.s_stream = hi1337_s_stream,
 };
 
+static int hi1337_get_selection(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *state,
+				struct v4l2_subdev_selection *sel)
+{
+	struct hi1337_sensor *s = to_hi1337(sd);
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+		/* Analogue readout rectangle of the current mode. */
+		sel->r.left = s->cur_mode->crop_left;
+		sel->r.top = s->cur_mode->crop_top;
+		sel->r.width = s->cur_mode->crop_width;
+		sel->r.height = s->cur_mode->crop_height;
+		sel->flags = 0;
+		return 0;
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+		/* Full 4208x3120 pixel array: preview reads all of it binned. */
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = HI1337_NATIVE_WIDTH;
+		sel->r.height = HI1337_NATIVE_HEIGHT;
+		sel->flags = 0;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
 static const struct v4l2_subdev_pad_ops hi1337_pad_ops = {
 	.enum_mbus_code = hi1337_enum_mbus_code,
 	.enum_frame_size = hi1337_enum_frame_size,
 	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = hi1337_set_fmt,
+	.get_selection = hi1337_get_selection,
 };
 
 static const struct v4l2_subdev_ops hi1337_subdev_ops = {
@@ -1127,32 +1463,54 @@ static const struct media_entity_operations hi1337_entity_ops = {
 
 static int hi1337_init_controls(struct hi1337_sensor *s)
 {
-	static const s64 link_freq_menu[] = { HI1337_LINK_FREQ };
+	static const s64 link_freq_menu[] = {
+		HI1337_LINK_FREQ_240MHZ,
+		HI1337_LINK_FREQ_360MHZ,
+		HI1337_LINK_FREQ_720MHZ,
+	};
 	struct v4l2_ctrl_handler *hdl = &s->ctrl_handler;
-	struct v4l2_ctrl *ctrl;
-	s64 hblank = (s64)2880 - (s64)s->cur_mode->width;
+	const struct hi1337_mode *mode = s->cur_mode;
+	s64 hblank = (s64)mode->hts_def - (s64)mode->width;
+	s64 vblank_min = (s64)mode->vts_def - (s64)mode->height;
+	s64 vblank_max = (s64)HI1337_VTS_MAX - (s64)mode->height;
 
-	v4l2_ctrl_handler_init(hdl, 7);
+	v4l2_ctrl_handler_init(hdl, 9);
 	hdl->lock = &s->mutex;
 
-	ctrl = v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ, 0, 0, link_freq_menu);
-	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	s->ctrl_link_freq = v4l2_ctrl_new_int_menu(hdl, &hi1337_ctrl_ops, V4L2_CID_LINK_FREQ,
+						   ARRAY_SIZE(link_freq_menu) - 1,
+						   mode->link_freq_idx, link_freq_menu);
+	if (s->ctrl_link_freq)
+		s->ctrl_link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	ctrl = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE, 0, HI1337_PIXEL_RATE, 1, HI1337_PIXEL_RATE);
-	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	s->ctrl_pixel_rate = v4l2_ctrl_new_std(hdl, &hi1337_ctrl_ops, V4L2_CID_PIXEL_RATE, 0,
+					       HI1337_PIXEL_RATE_MAX, 1, mode->pixel_rate);
 
-	ctrl = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK, hblank, hblank, 1, hblank);
-	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	s->ctrl_hblank = v4l2_ctrl_new_std(hdl, &hi1337_ctrl_ops, V4L2_CID_HBLANK,
+					   hblank, hblank, 1, hblank);
+	if (s->ctrl_hblank)
+		s->ctrl_hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+
+	/*
+	 * On this dandelion unit the back sensor's pixel array top is aligned with
+	 * the phone's natural portrait top (verified on-device: unrotated sensor
+	 * frames display upright at portrait rotation 0). libcamera reads
+	 * anticlockwise V4L2_CID_CAMERA_SENSOR_ROTATION and reports
+	 * (360 - rot) % 360 as ANDROID_SENSOR_ORIENTATION.
+	 */
+	v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_CAMERA_ORIENTATION,
+			       V4L2_CAMERA_ORIENTATION_EXTERNAL, 0,
+			       V4L2_CAMERA_ORIENTATION_BACK);
+
+	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_CAMERA_SENSOR_ROTATION,
+			  0, 0, 1, 0);
 
 	s->ctrl_vblank = v4l2_ctrl_new_std(hdl, &hi1337_ctrl_ops, V4L2_CID_VBLANK,
-					   HI1337_VBLANK_MIN, HI1337_VBLANK_MAX, HI1337_VBLANK_STEP, HI1337_VBLANK_MIN);
+					   vblank_min, vblank_max, HI1337_VBLANK_STEP, vblank_min);
 
 	s->ctrl_exposure = v4l2_ctrl_new_std(hdl, &hi1337_ctrl_ops, V4L2_CID_EXPOSURE,
-					     HI1337_EXP_MIN, s->cur_mode->vts_def - HI1337_MARGIN,
-					     1, HI1337_EXP_DEF);
+					     HI1337_EXP_MIN, mode->vts_def - HI1337_MARGIN,
+					     1, mode->exp_def);
 
 	v4l2_ctrl_new_std(hdl, &hi1337_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 			  HI1337_GAIN_MIN, HI1337_GAIN_MAX, HI1337_GAIN_STEP, HI1337_GAIN_DEF);
@@ -1216,7 +1574,7 @@ static int hi1337_probe(struct i2c_client *client)
 	s->client = client;
 	s->cur_mode = &hi1337_modes[0];
 	s->cur_vts = s->cur_mode->vts_def;
-	s->cur_exp = HI1337_EXP_DEF;
+	s->cur_exp = s->cur_mode->exp_def;
 	s->cur_gain = HI1337_GAIN_DEF;
 	s->dgain_ratio = 256;
 

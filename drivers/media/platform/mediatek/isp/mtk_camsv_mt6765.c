@@ -297,7 +297,7 @@ static void mt6765_camsv_setup(struct mtk_cam_dev *cam_dev,
 	mt6765_camsv_write(cam_dev, MT6765_CAMSV_DMA_FRAME_HEADER_EN, 0);
 	mt6765_camsv_write(cam_dev, MT6765_CAMSV_IMGO_OFST_ADDR, 0);
 	{
-		u32 l_crop = 0, l_xsize = (w * fmtinfo->w_factor) - 1U, l_ysize = h - 1U;
+		u32 l_crop = 0, l_xsize = bpl - 1U, l_ysize = h - 1U;
 		u32 l_stride = stride | bpl, l_con = conf->imgo_con;
 		u32 l_con2 = conf->imgo_con2, l_con3 = conf->imgo_con3;
 

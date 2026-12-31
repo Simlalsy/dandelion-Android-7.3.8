@@ -18,6 +18,7 @@
  * directly to match stock Vol_Low/Vol_High and powers off with physical low.
  */
 
+#include <linux/limits.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/err.h>
@@ -764,6 +765,7 @@ struct hi1337_sensor {
 	bool avdd_on;
 	struct regulator *dvdd;
 	bool dvdd_on;
+	bool dvdd_voted;
 	struct regulator *dovdd;
 	bool dovdd_on;
 	struct gpio_desc *rst;
@@ -800,6 +802,21 @@ static int hi1337_enable_rail(struct hi1337_sensor *s, struct regulator *r, bool
 	if (*flag)
 		return 0;
 
+	if (r == s->dvdd) {
+		bool en = regulator_is_enabled(r);
+		int cur;
+		if (en < 0)
+			return en;
+		if (en) {
+			cur = regulator_get_voltage(r);
+			if (cur < 0)
+				return cur;
+			if (cur != (int)uv) {
+				dev_err(s->dev, "dvdd shared rail busy at %d uV (want %u uV)\n", cur, uv);
+				return -EBUSY;
+			}
+		}
+	}
 	ret = regulator_set_voltage(r, uv, uv);
 	if (ret) {
 		dev_err(s->dev, "set voltage %u failed: %d\n", uv, ret);
@@ -810,15 +827,23 @@ static int hi1337_enable_rail(struct hi1337_sensor *s, struct regulator *r, bool
 		dev_err(s->dev, "regulator enable failed: %d\n", ret);
 		return ret;
 	}
+	if (r == s->dvdd)
+		s->dvdd_voted = true;
 	*flag = true;
 	return 0;
 }
 
 static void hi1337_disable_rail(struct hi1337_sensor *s, struct regulator *r, bool *flag)
 {
-	if (*flag && r && !IS_ERR(r)) {
+	if (!r || IS_ERR(r))
+		return;
+	if (*flag) {
 		regulator_disable(r);
 		*flag = false;
+	}
+	if (r == s->dvdd && s->dvdd_voted) {
+		regulator_set_voltage(r, 0, INT_MAX);
+		s->dvdd_voted = false;
 	}
 }
 

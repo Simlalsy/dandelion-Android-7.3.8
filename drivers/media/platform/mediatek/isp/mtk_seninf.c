@@ -1265,7 +1265,7 @@ static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 		struct media_pad *source_pad;
 
 		link = device_link_add(priv->dev, sd->dev,
-				       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+				       DL_FLAG_STATELESS);
 		if (!link) {
 			dev_err(priv->dev,
 				"Failed to create device link from source %s\n",
@@ -1288,7 +1288,7 @@ static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 		input->source_sd = sd;
 	} else {
 		link = device_link_add(sd->dev, priv->dev,
-				       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+				       DL_FLAG_STATELESS);
 		if (!link) {
 			dev_err(priv->dev,
 				"Failed to create device link to output %s\n",

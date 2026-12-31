@@ -1845,6 +1845,21 @@ config VIDEO_HI1337
 	  To compile this driver as a module, choose M here: the module
 	  will be called hi1337.
 
+config VIDEO_GC5035
+	tristate "GalaxyCore GC5035 camera sensor"
+	depends on OF && I2C && VIDEO_DEV && COMMON_CLK && GPIOLIB
+	select MEDIA_CONTROLLER
+	select REGULATOR
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  Say Y here to enable the GalaxyCore GC5035 RAW10 front sensor driver.
+	  It provides 1296x972 preview and 2592x1944 capture modes on the Redmi 9A
+	  front camera (I2C4 addr 0x3f, 2-lane MIPI CSI2).
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called gc5035.
+
 endmenu
 
 endif # VIDEO_DEV

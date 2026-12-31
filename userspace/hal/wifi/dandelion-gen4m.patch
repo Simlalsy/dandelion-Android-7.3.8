@@ -1,0 +1,21 @@
+diff --git a/info.cpp b/info.cpp
+--- a/info.cpp
++++ b/info.cpp
+@@ -24,7 +24,7 @@
+ 
+ // gen4m registers wlan0 for STA. The list is rebuilt from /sys/class/net on
+ // every wifi_initialize, so the interface must exist by then.
+-static const char* const kInterfaceNames[] = {"wlan0", "wlan1"};
++static const char* const kInterfaceNames[] = {"wlan0"};
+ 
+ Info::Info() {
+     mInterfaces.reserve(sizeof(kInterfaceNames) / sizeof(kInterfaceNames[0]));
+@@ -41,7 +41,7 @@
+ }
+ 
+ bool Info::init() {
+-    if (!mEventLoop.init()) {
++    if (mInterfaces.empty() || !mEventLoop.init()) {
+         return false;
+     }
+     // Vendor commands are optional for STA: do not fail the HAL start, the

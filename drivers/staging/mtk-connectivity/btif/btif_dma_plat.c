@@ -91,6 +91,9 @@ static struct _MTK_DMA_INFO_STR_ mtk_btif_rx_dma = {
 };
 
 static spinlock_t g_clk_cg_spinlock;	/*dma clock's spinlock */
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+static atomic_t s_clk_ref = ATOMIC_INIT(0);
+#endif
 
 /****************************Function declearation*****************************/
 static int _is_tx_dma_in_flush(struct _MTK_DMA_INFO_STR_ *p_dma_info);
@@ -271,9 +274,7 @@ int hal_btif_dma_clk_ctrl(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 	int i_ret = 0;
 	unsigned long irq_flag = 0;
 
-#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
-	static atomic_t s_clk_ref = ATOMIC_INIT(0);
-#else
+#if !MTK_BTIF_ENABLE_CLK_REF_COUNTER
 	static enum _ENUM_CLOCK_CTRL_ status = CLK_OUT_DISABLE;
 #endif
 
@@ -293,6 +294,7 @@ int hal_btif_dma_clk_ctrl(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 			i_ret = clk_enable(clk_btif_apdma);
 #endif /* defined(CONFIG_MTK_CLKMGR) */
 			if (i_ret) {
+				atomic_dec(&s_clk_ref);
 				BTIF_WARN_FUNC
 					("enable_clock failed, ret:%d", i_ret);
 			}
@@ -538,34 +540,34 @@ int hal_btif_dma_rx_cb_reg(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 
 #define BTIF_STOP_DMA_TIME (HZ/100) /* 10ms */
 
+static int btif_stop_dma(unsigned long base)
+{
+	unsigned long end = jiffies + BTIF_STOP_DMA_TIME;
+	unsigned long stop = base + DMA_STOP_OFFSET;
+	unsigned long en = base + DMA_EN_OFFSET;
+
+	if (!(BTIF_READ32(stop) & DMA_STOP_BIT) &&
+	    (BTIF_READ32(en) & DMA_EN_BIT))
+		BTIF_SET_BIT(stop, DMA_STOP_BIT);
+	for (;;) {
+		if (!(BTIF_READ32(stop) & DMA_STOP_BIT) &&
+		    !(BTIF_READ32(en) & DMA_EN_BIT))
+			return 0;
+		if (time_after_eq(jiffies, end))
+			return -ETIMEDOUT;
+		udelay(1);
+	}
+}
+
 int btif_tx_dma_ctrl(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 		     enum _ENUM_DMA_CTRL_  ctrl_id)
 {
 	unsigned int i_ret = -1;
 	unsigned long base = p_dma_info->base;
-	unsigned int dat;
-	unsigned long timeout;
 
 	BTIF_TRC_FUNC();
 	if (ctrl_id == DMA_CTRL_DISABLE) {
-		/*if write 0 to EN bit, DMA will be stopped imediately*/
-		/*if write 1 to STOP bit, DMA will be stopped after current*/
-		/*transaction finished*/
-		/*BTIF_CLR_BIT(TX_DMA_EN(base), DMA_EN_BIT);*/
-		timeout = jiffies + BTIF_STOP_DMA_TIME;
-		do {
-			if (time_before(jiffies, timeout)) {
-				BTIF_SET_BIT(TX_DMA_STOP(base), DMA_STOP_BIT);
-				dat = BTIF_READ32(TX_DMA_STOP(base));
-			} else {
-				BTIF_ERR_FUNC("stop dma timeout!\n");
-				break;
-			}
-		} while (0x1 & dat);
-		BTIF_DBG_FUNC("BTIF Tx DMA disabled,EN(0x%x),STOP(0x%x)\n",
-				BTIF_READ32(TX_DMA_EN(base)),
-				BTIF_READ32(TX_DMA_STOP(base)));
-		i_ret = 0;
+		return btif_stop_dma(base);
 	} else if (ctrl_id == DMA_CTRL_ENABLE) {
 		BTIF_SET_BIT(TX_DMA_EN(base), DMA_EN_BIT);
 		BTIF_DBG_FUNC("BTIF Tx DMA enabled\n");
@@ -584,30 +586,11 @@ int btif_rx_dma_ctrl(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 {
 	unsigned int i_ret = -1;
 	unsigned long base = p_dma_info->base;
-	unsigned int dat;
-	unsigned long timeout;
 
 	BTIF_TRC_FUNC();
 
 	if (ctrl_id == DMA_CTRL_DISABLE) {
-		/*if write 0 to EN bit, DMA will be stopped imediately*/
-		/*if write 1 to STOP bit, DMA will be stopped after current*/
-		/*transaction finished*/
-		/*BTIF_CLR_BIT(RX_DMA_EN(base), DMA_EN_BIT);*/
-		timeout = jiffies + BTIF_STOP_DMA_TIME;
-		do {
-			if (time_before(jiffies, timeout)) {
-				BTIF_SET_BIT(RX_DMA_STOP(base), DMA_STOP_BIT);
-				dat = BTIF_READ32(RX_DMA_STOP(base));
-			} else {
-				BTIF_ERR_FUNC("stop dma timeout!\n");
-				break;
-			}
-		} while (0x1 & dat);
-		BTIF_DBG_FUNC("BTIF Rx DMA disabled,EN(0x%x),STOP(0x%x)\n",
-				BTIF_READ32(RX_DMA_EN(base)),
-				BTIF_READ32(RX_DMA_STOP(base)));
-		i_ret = 0;
+		return btif_stop_dma(base);
 	} else if (ctrl_id == DMA_CTRL_ENABLE) {
 		BTIF_SET_BIT(RX_DMA_EN(base), DMA_EN_BIT);
 		BTIF_DBG_FUNC("BTIF Rx DMA enabled\n");
@@ -945,9 +928,24 @@ bool hal_dma_is_tx_complete(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 {
 	bool b_ret = -1;
 	unsigned long base = p_dma_info->base;
-	unsigned int valid_size = BTIF_READ32(TX_DMA_VFF_VALID_SIZE(base));
-	unsigned int inter_size = BTIF_READ32(TX_DMA_INT_BUF_SIZE(base));
-	unsigned int tx_done = is_tx_dma_irq_finish_done(p_dma_info);
+	unsigned int valid_size;
+	unsigned int inter_size;
+	unsigned int tx_done;
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+	unsigned long flags;
+
+	spin_lock_irqsave(&g_clk_cg_spinlock, flags);
+	if (atomic_read(&s_clk_ref) <= 0) {
+		spin_unlock_irqrestore(&g_clk_cg_spinlock, flags);
+		return false;
+	}
+#endif
+	valid_size = BTIF_READ32(TX_DMA_VFF_VALID_SIZE(base));
+	inter_size = BTIF_READ32(TX_DMA_INT_BUF_SIZE(base));
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+	spin_unlock_irqrestore(&g_clk_cg_spinlock, flags);
+#endif
+	tx_done = is_tx_dma_irq_finish_done(p_dma_info);
 
 /*
  * only when virtual FIFO valid size and Tx channel internal buffer size are
@@ -1470,11 +1468,28 @@ int _btif_dma_dump_dbg_reg(void)
 int hal_dma_tx_has_pending(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 {
 	unsigned long base = p_dma_info->base;
-	unsigned int enable = BTIF_READ32(TX_DMA_EN(base));
-	unsigned int stop = BTIF_READ32(TX_DMA_STOP(base));
-	unsigned int wpt = BTIF_READ32(TX_DMA_VFF_WPT(base));
-	unsigned int rpt = BTIF_READ32(TX_DMA_VFF_RPT(base));
-	unsigned int int_buf = BTIF_READ32(TX_DMA_INT_BUF_SIZE(base));
+	unsigned int enable;
+	unsigned int stop;
+	unsigned int wpt;
+	unsigned int rpt;
+	unsigned int int_buf;
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+	unsigned long flags = 0;
+
+	spin_lock_irqsave(&g_clk_cg_spinlock, flags);
+	if (atomic_read(&s_clk_ref) <= 0) {
+		spin_unlock_irqrestore(&g_clk_cg_spinlock, flags);
+		return E_BTIF_FAIL;
+	}
+#endif
+	enable = BTIF_READ32(TX_DMA_EN(base));
+	stop = BTIF_READ32(TX_DMA_STOP(base));
+	wpt = BTIF_READ32(TX_DMA_VFF_WPT(base));
+	rpt = BTIF_READ32(TX_DMA_VFF_RPT(base));
+	int_buf = BTIF_READ32(TX_DMA_INT_BUF_SIZE(base));
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+	spin_unlock_irqrestore(&g_clk_cg_spinlock, flags);
+#endif
 
 	if (!(enable & DMA_EN_BIT) || (stop & DMA_STOP_BIT))
 		return E_BTIF_FAIL;
@@ -1497,11 +1512,18 @@ int hal_dma_tx_has_pending(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 int hal_dma_rx_has_pending(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 {
 	unsigned long base = p_dma_info->base;
-	unsigned int enable = BTIF_READ32(RX_DMA_EN(base));
-	unsigned int stop = BTIF_READ32(RX_DMA_STOP(base));
-	unsigned int wpt = BTIF_READ32(RX_DMA_VFF_WPT(base));
-	unsigned int rpt = BTIF_READ32(RX_DMA_VFF_RPT(base));
-	unsigned int int_buf = BTIF_READ32(RX_DMA_INT_BUF_SIZE(base));
+	unsigned int enable, stop, wpt, rpt, int_buf;
+
+	/* The caller holds the RX DMA lock across both queue snapshots. */
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+	if (atomic_read(&s_clk_ref) <= 0)
+		return E_BTIF_FAIL;
+#endif
+	enable = BTIF_READ32(RX_DMA_EN(base));
+	stop = BTIF_READ32(RX_DMA_STOP(base));
+	wpt = BTIF_READ32(RX_DMA_VFF_WPT(base));
+	rpt = BTIF_READ32(RX_DMA_VFF_RPT(base));
+	int_buf = BTIF_READ32(RX_DMA_INT_BUF_SIZE(base));
 
 	if (!(enable & DMA_EN_BIT) || (stop & DMA_STOP_BIT))
 		return E_BTIF_FAIL;

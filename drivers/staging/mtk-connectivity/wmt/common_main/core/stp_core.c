@@ -1485,6 +1485,47 @@ static VOID stp_process_packet(VOID)
 	}
 }
 
+VOID mtk_wcn_stp_quiesce(VOID)
+{
+	/* A queued BTM retry can rearm TX and still use the debug subsystem. */
+	timer_shutdown_sync(&stp_core_ctx.tx_timer.timer);
+	if (STP_BTM_CORE(stp_core_ctx))
+		stp_btm_quiesce(STP_BTM_CORE(stp_core_ctx));
+	if (STP_PSM_CORE(stp_core_ctx))
+		stp_psm_quiesce(STP_PSM_CORE(stp_core_ctx));
+}
+
+static VOID stp_core_release_resources(VOID)
+{
+	INT32 i;
+
+	mtk_wcn_stp_quiesce();
+	/* Debug timer callbacks can still post to BTM until debug teardown returns. */
+	if (g_mtkstp_dbg) {
+		stp_dbg_deinit(g_mtkstp_dbg);
+		g_mtkstp_dbg = NULL;
+	}
+	if (STP_BTM_CORE(stp_core_ctx)) {
+		stp_btm_deinit(STP_BTM_CORE(stp_core_ctx));
+		STP_SET_BTM_CORE(stp_core_ctx, NULL);
+	}
+	if (STP_PSM_CORE(stp_core_ctx)) {
+		stp_psm_deinit(STP_PSM_CORE(stp_core_ctx));
+		STP_SET_PSM_CORE(stp_core_ctx, NULL);
+	}
+
+	sys_if_tx = NULL;
+	sys_rx_has_pending_data = NULL;
+	sys_tx_has_pending_data = NULL;
+	sys_rx_thread_get = NULL;
+	sys_event_set = NULL;
+	sys_event_tx_resume = NULL;
+	sys_check_function_status = NULL;
+	for (i = 0; i < MTKSTP_MAX_TASK_NUM; i++)
+		osal_unsleepable_lock_deinit(&stp_core_ctx.ring[i].mtx);
+	stp_ctx_lock_deinit(&stp_core_ctx);
+}
+
 /*****************************************************************************
 * FUNCTION
 *  mtk_wcn_stp_init
@@ -1583,7 +1624,7 @@ INT32 mtk_wcn_stp_init(const mtkstp_callback * const cb_func)
 	goto RETURN;
 
 ERROR:
-	stp_psm_deinit(STP_PSM_CORE(stp_core_ctx));
+	stp_core_release_resources();
 
 RETURN:
 	return ret;
@@ -1602,21 +1643,7 @@ RETURN:
 *****************************************************************************/
 INT32 mtk_wcn_stp_deinit(VOID)
 {
-	INT32 i = 0;
-
-	sys_if_tx = NULL;
-	sys_event_set = NULL;
-	sys_event_tx_resume = NULL;
-	sys_check_function_status = NULL;
-
-	stp_dbg_deinit(g_mtkstp_dbg);
-	stp_btm_deinit(STP_BTM_CORE(stp_core_ctx));
-	stp_psm_deinit(STP_PSM_CORE(stp_core_ctx));
-
-	for (i = 0; i < MTKSTP_MAX_TASK_NUM; i++)
-		osal_unsleepable_lock_deinit(&stp_core_ctx.ring[i].mtx);
-
-	stp_ctx_lock_deinit(&stp_core_ctx);
+	stp_core_release_resources();
 	return 0;
 }
 
@@ -1646,9 +1673,9 @@ INT32 mtk_wcn_stp_btm_get_dmp(PINT8 buf, PINT32 len)
 * RETURNS
 *  0: Sccuess  Negative value: Fail
 *****************************************************************************/
-INT32 mtk_wcn_stp_psm_notify_stp(const MTKSTP_PSM_ACTION_T action)
+INT32 mtk_wcn_stp_psm_notify_stp(const MTKSTP_PSM_ACTION_T action, ULONG id)
 {
-	return stp_psm_notify_stp(STP_PSM_CORE(stp_core_ctx), action);
+	return stp_psm_notify_stp(STP_PSM_CORE(stp_core_ctx), action, id);
 }
 
 INT32 mtk_wcn_stp_set_psm_state(MTKSTP_PSM_STATE_T state)
@@ -1734,7 +1761,7 @@ INT32 mtk_wcn_stp_dbg_log_ctrl(UINT32 on)
 
 INT32 mtk_wcn_stp_coredump_flag_ctrl(UINT32 on)
 {
-	static INT32 pre_coredump_mode;
+	UINT32 pre_coredump_mode = STP_ENABLE_FW_COREDUMP_FLAG(stp_core_ctx);
 
 	STP_ENABLE_FW_COREDUMP(stp_core_ctx, on);
 	STP_INFO_FUNC("%s coredump function.\n", 0 == on ? "disable" : "enable");
@@ -1744,7 +1771,6 @@ INT32 mtk_wcn_stp_coredump_flag_ctrl(UINT32 on)
 		else
 			stp_dbg_nl_deinit();
 	}
-	pre_coredump_mode = on;
 	return 0;
 }
 

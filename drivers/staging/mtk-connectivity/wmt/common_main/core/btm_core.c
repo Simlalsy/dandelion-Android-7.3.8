@@ -24,7 +24,11 @@
 #ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
 #include "connsys_debug_utility.h"
 #endif
+#include <linux/err.h>
 #include <linux/kthread.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
+#include <linux/timer.h>
 
 #define PFX_BTM                         "[STP-BTM] "
 #define STP_BTM_LOG_LOUD                 4
@@ -594,6 +598,35 @@ INT32 stp_notify_btm_handle_wmt_lte_coex(MTKSTP_BTM_T *stp_btm)
 }
 
 #endif
+static DEFINE_MUTEX(stp_btm_quiesce_lock);
+
+VOID stp_btm_quiesce(MTKSTP_BTM_T *btm)
+{
+	if (!btm)
+		return;
+
+	mutex_lock(&stp_btm_quiesce_lock);
+	timer_shutdown_sync(&btm->trigger_assert_timer.timer);
+
+	if (!IS_ERR_OR_NULL(btm->BTMd.pThread))
+		osal_thread_destroy(&btm->BTMd);
+	mutex_unlock(&stp_btm_quiesce_lock);
+}
+
+static VOID stp_btm_release_history(MTKSTP_BTM_T *stp_btm)
+{
+	struct osal_op_history *history = &stp_btm->op_history;
+
+	if (history->queue) {
+		cancel_work_sync(&history->dump_work);
+		kfree(history->dump_ring_buffer.base);
+		kfree(history->queue);
+		history->dump_ring_buffer.base = NULL;
+		history->ring_buffer.base = NULL;
+		history->queue = NULL;
+	}
+}
+
 MTKSTP_BTM_T *stp_btm_init(VOID)
 {
 	INT32 i = 0x0;
@@ -636,27 +669,21 @@ MTKSTP_BTM_T *stp_btm_init(VOID)
 	return stp_btm;
 
 ERR_EXIT1:
-
+	stp_btm_quiesce(stp_btm);
+	stp_btm_release_history(stp_btm);
 	return NULL;
 
 }
 
 INT32 stp_btm_deinit(MTKSTP_BTM_T *stp_btm)
 {
-
-	INT32 ret = -1;
-
 	STP_BTM_PR_INFO("btm deinit\n");
 
 	if (!stp_btm)
 		return STP_BTM_OPERATION_FAIL;
 
-	ret = osal_thread_destroy(&stp_btm->BTMd);
-	if (ret < 0) {
-		STP_BTM_PR_ERR("osal_thread_destroy FAILS\n");
-		return STP_BTM_OPERATION_FAIL;
-	}
-
+	stp_btm_quiesce(stp_btm);
+	stp_btm_release_history(stp_btm);
 	return STP_BTM_OPERATION_SUCCESS;
 }
 

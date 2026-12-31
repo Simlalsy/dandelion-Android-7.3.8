@@ -123,6 +123,7 @@ static UINT32 consys_soc_chipid_get(VOID);
 static INT32 consys_emi_mpu_set_region_protection(VOID);
 static UINT32 consys_emi_set_remapping_reg(VOID);
 static INT32 bt_wifi_share_v33_spin_lock_init(VOID);
+static VOID consys_release_dts_resources(VOID);
 static INT32 consys_clk_get_from_dts(struct platform_device *pdev);
 static INT32 consys_pmic_get_from_dts(struct platform_device *pdev);
 static INT32 consys_read_irq_info_from_dts(struct platform_device *pdev, PINT32 irq_num, PUINT32 irq_flag);
@@ -161,6 +162,7 @@ static UINT32 consys_jtag_flag_ctrl(UINT32 enable);
 
 #if (COMMON_KERNEL_PMIC_SUPPORT)
 static INT32 consys_pmic_register_device(VOID);
+static VOID consys_pmic_unregister_device(VOID);
 static int consys_pmic_mt6357_probe(struct platform_device *pdev);
 #endif
 #if (COMMON_KERNEL_CLK_SUPPORT)
@@ -306,6 +308,8 @@ WMT_CONSYS_IC_OPS consys_ic_ops_mt6765 = {
 	.consys_ic_get_debug_reg_ary = g_mapped_reg_table_mt6765,
 #if COMMON_KERNEL_PMIC_SUPPORT
 	.consys_ic_pmic_register_device = consys_pmic_register_device,
+	.consys_ic_pmic_unregister_device = consys_pmic_unregister_device,
+	.consys_ic_release_dts_resources = consys_release_dts_resources,
 #endif
 #if (COMMON_KERNEL_CLK_SUPPORT)
 	.consys_ic_need_store_pdev = consys_need_store_pdev,
@@ -526,7 +530,15 @@ static INT32 consys_pmic_register_device(VOID)
 	else
 		WMT_PLAT_PR_INFO("%s mt6357 ok.\n", __func__);
 
-	return 0;
+	return ret;
+}
+
+static VOID consys_pmic_unregister_device(VOID)
+{
+	platform_driver_unregister(&consys_pmic_mt6357_dev_drv);
+#if CONSYS_PMIC_CTRL_ENABLE
+	g_regmap_mt6357 = NULL;
+#endif
 }
 #endif
 
@@ -1472,6 +1484,13 @@ static INT32 consys_read_reg_from_dts(struct platform_device *pdev)
 		conn_reg.mcu_top_misc_on_base = (SIZE_T) of_iomap(node, MCU_TOP_MISC_ON_BASE_INDEX);
 		conn_reg.mcu_conn_hif_pdma_base = (SIZE_T) of_iomap(node, MCU_CONN_HIF_PDMA_BASE_INDEX);
 		conn_reg.infracfg_reg_base = (SIZE_T) of_iomap(node, INFRACFG_REG_BASE_INDEX);
+		if (!conn_reg.mcu_base || !conn_reg.ap_rgu_base ||
+		    !conn_reg.topckgen_base || !conn_reg.spm_base ||
+		    !conn_reg.mcu_top_misc_off_base || !conn_reg.mcu_conn_hif_on_base ||
+		    !conn_reg.mcu_cfg_on_base || !conn_reg.mcu_cirq_base ||
+		    !conn_reg.mcu_top_misc_on_base || !conn_reg.mcu_conn_hif_pdma_base ||
+		    !conn_reg.infracfg_reg_base)
+			return -ENOMEM;
 
 		WMT_PLAT_PR_DBG("Get base mcu(0x%zx), rgu(0x%zx), topckgen(0x%zx), spm(0x%zx)\n",
 				conn_reg.mcu_base, conn_reg.ap_rgu_base,
@@ -1491,6 +1510,51 @@ static INT32 consys_read_reg_from_dts(struct platform_device *pdev)
 	}
 
 	return 0;
+}
+
+static VOID consys_release_dts_resources(VOID)
+{
+#if CONSYS_PMIC_CTRL_ENABLE
+	if (reg_VCN18) {
+		regulator_put(reg_VCN18);
+		reg_VCN18 = NULL;
+	}
+	if (reg_VCN28) {
+		regulator_put(reg_VCN28);
+		reg_VCN28 = NULL;
+	}
+	if (reg_VCN33_BT) {
+		regulator_put(reg_VCN33_BT);
+		reg_VCN33_BT = NULL;
+	}
+	if (reg_VCN33_WIFI) {
+		regulator_put(reg_VCN33_WIFI);
+		reg_VCN33_WIFI = NULL;
+	}
+#endif
+#define CONSYS_UNMAP_BASE(member) do { \
+	if (conn_reg.member) { \
+		iounmap((void __iomem *)conn_reg.member); \
+		conn_reg.member = 0; \
+	} \
+} while (0)
+	CONSYS_UNMAP_BASE(mcu_base);
+	CONSYS_UNMAP_BASE(ap_rgu_base);
+	CONSYS_UNMAP_BASE(topckgen_base);
+	CONSYS_UNMAP_BASE(spm_base);
+	CONSYS_UNMAP_BASE(mcu_top_misc_off_base);
+	CONSYS_UNMAP_BASE(mcu_conn_hif_on_base);
+	CONSYS_UNMAP_BASE(mcu_cfg_on_base);
+	CONSYS_UNMAP_BASE(mcu_cirq_base);
+	CONSYS_UNMAP_BASE(mcu_top_misc_on_base);
+	CONSYS_UNMAP_BASE(mcu_conn_hif_pdma_base);
+	CONSYS_UNMAP_BASE(infracfg_reg_base);
+#undef CONSYS_UNMAP_BASE
+#if COMMON_KERNEL_CLK_SUPPORT
+	connsys_pdev = NULL;
+#endif
+	mtk_wcn_emi_addr_info.emi_ap_phy_addr = 0;
+	mtk_wcn_emi_addr_info.emi_size = 0;
 }
 
 static VOID force_trigger_assert_debug_pin(VOID)

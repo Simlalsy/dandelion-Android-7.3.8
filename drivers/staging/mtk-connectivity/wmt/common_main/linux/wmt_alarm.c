@@ -4,6 +4,7 @@
  */
 
 #include <linux/alarmtimer.h>
+#include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include "osal.h"
 #include "wmt_alarm.h"
@@ -19,11 +20,13 @@ struct wmt_alarm {
 	unsigned int alarm_sec;
 	spinlock_t alarm_lock;
 	struct work_struct dmp_info_worker;
-	unsigned long flags;
 };
 
 struct wmt_alarm g_wmt_alarm;
 static CONSYS_STATE_DMP_INFO g_dmp_info;
+static DEFINE_MUTEX(wmt_alarm_mutex);
+
+static int _wmt_alarm_cancel_nolock(void);
 
 
 static void wmt_alarm_dmp_info_handler(struct work_struct *work)
@@ -67,26 +70,34 @@ static void wmt_alarm_dmp_info_handler(struct work_struct *work)
 static void alarm_timer_handler(struct alarm *alarm,
 	ktime_t now)
 {
-	ktime_t kt;
+	ktime_t kt = 0;
+	unsigned long flags;
+	bool rearm = false;
 
-	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, flags);
+	if (g_wmt_alarm.alarm_state == WMT_ALARM_STATE_ENABLE) {
+		schedule_work(&g_wmt_alarm.dmp_info_worker);
+		kt = ktime_set(g_wmt_alarm.alarm_sec, 0);
+		rearm = true;
+	}
+	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, flags);
 
-	schedule_work(&g_wmt_alarm.dmp_info_worker);
-	kt = ktime_set(g_wmt_alarm.alarm_sec, 0);
-	alarm_start_timer(&g_wmt_alarm.alarm_timer, kt, true);
-
-	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
-
+	if (rearm)
+		alarm_start_timer(&g_wmt_alarm.alarm_timer, kt, true);
 }
 
 static int _wmt_alarm_start_timer_nolock(unsigned int sec)
 {
 	ktime_t kt;
+	unsigned long flags;
 
+	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, flags);
 	g_wmt_alarm.alarm_sec = sec;
-	kt = ktime_set(g_wmt_alarm.alarm_sec, 0);
-	alarm_start_timer(&g_wmt_alarm.alarm_timer, kt, true);
 	g_wmt_alarm.alarm_state = WMT_ALARM_STATE_ENABLE;
+	kt = ktime_set(g_wmt_alarm.alarm_sec, 0);
+	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, flags);
+
+	alarm_start_timer(&g_wmt_alarm.alarm_timer, kt, true);
 
 	pr_info("[wmt_alarm] alarm timer enabled timeout=[%d]", g_wmt_alarm.alarm_sec);
 	return 0;
@@ -94,56 +105,93 @@ static int _wmt_alarm_start_timer_nolock(unsigned int sec)
 
 int wmt_alarm_init(void)
 {
+	unsigned long flags;
+
+	mutex_lock(&wmt_alarm_mutex);
+	if (g_wmt_alarm.alarm_state != WMT_ALARM_STATE_UNINIT) {
+		mutex_unlock(&wmt_alarm_mutex);
+		return 0;
+	}
+
 	spin_lock_init(&g_wmt_alarm.alarm_lock);
 
-	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, flags);
 	alarm_init(&g_wmt_alarm.alarm_timer, ALARM_REALTIME, alarm_timer_handler);
 	INIT_WORK(&g_wmt_alarm.dmp_info_worker, wmt_alarm_dmp_info_handler);
 	g_wmt_alarm.alarm_state = WMT_ALARM_STATE_DISABLE;
 
-	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, flags);
+	mutex_unlock(&wmt_alarm_mutex);
 
 	return 0;
 }
 
 int wmt_alarm_deinit(void)
 {
-	wmt_alarm_cancel();
+	unsigned long flags;
+
+	mutex_lock(&wmt_alarm_mutex);
+	if (g_wmt_alarm.alarm_state == WMT_ALARM_STATE_UNINIT) {
+		mutex_unlock(&wmt_alarm_mutex);
+		return 0;
+	}
+
+	_wmt_alarm_cancel_nolock();
+	cancel_work_sync(&g_wmt_alarm.dmp_info_worker);
+
+	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, flags);
+	g_wmt_alarm.alarm_state = WMT_ALARM_STATE_UNINIT;
+	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, flags);
+	mutex_unlock(&wmt_alarm_mutex);
 	return 0;
 }
 
 
-int _wmt_alarm_cancel_nolock(void)
+static int _wmt_alarm_cancel_nolock(void)
 {
-	if (g_wmt_alarm.alarm_state == WMT_ALARM_STATE_ENABLE) {
+	unsigned long flags;
+	bool enabled;
+
+	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, flags);
+	enabled = (g_wmt_alarm.alarm_state == WMT_ALARM_STATE_ENABLE);
+	if (enabled)
+		g_wmt_alarm.alarm_state = WMT_ALARM_STATE_DISABLE;
+	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, flags);
+
+	if (enabled) {
 		pr_info("disable wmt_alarm");
 		alarm_cancel(&g_wmt_alarm.alarm_timer);
-		g_wmt_alarm.alarm_state = WMT_ALARM_STATE_DISABLE;
 	}
 	return 0;
 }
 
 int wmt_alarm_start(unsigned int sec)
 {
-	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+	int ret = -1;
+
+	mutex_lock(&wmt_alarm_mutex);
 	if (g_wmt_alarm.alarm_state == WMT_ALARM_STATE_UNINIT) {
-		spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+		mutex_unlock(&wmt_alarm_mutex);
 		return -1;
 	}
 
 	if (g_wmt_alarm.alarm_state == WMT_ALARM_STATE_ENABLE)
 		_wmt_alarm_cancel_nolock();
-	_wmt_alarm_start_timer_nolock(sec);
-	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
-	return 0;
+	ret = _wmt_alarm_start_timer_nolock(sec);
+	mutex_unlock(&wmt_alarm_mutex);
+	return ret;
 }
 
 int wmt_alarm_cancel(void)
 {
 	int ret;
 
-	spin_lock_irqsave(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+	mutex_lock(&wmt_alarm_mutex);
+	if (g_wmt_alarm.alarm_state == WMT_ALARM_STATE_UNINIT) {
+		mutex_unlock(&wmt_alarm_mutex);
+		return 0;
+	}
 	ret = _wmt_alarm_cancel_nolock();
-	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+	mutex_unlock(&wmt_alarm_mutex);
 	return ret;
 }

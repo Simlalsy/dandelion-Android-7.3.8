@@ -63,6 +63,7 @@ enum _ENUM_BTIF_STATE_ {
 	B_S_SUSPEND = B_S_OFF + 1,
 	B_S_DPIDLE = B_S_SUSPEND + 1,
 	B_S_ON = B_S_DPIDLE + 1,
+	B_S_STOPPING,
 	B_S_MAX,
 };
 
@@ -286,7 +287,7 @@ extern struct _mtk_btif_ g_btif[];
 
 int btif_open(struct _mtk_btif_ *p_btif);
 int btif_close(struct _mtk_btif_ *p_btif);
-int btif_send_data(struct _mtk_btif_ *p_btif,
+int btif_send_data(struct _mtk_btif_ *p_btif, unsigned long id,
 		   const unsigned char *p_buf, unsigned int buf_len);
 int btif_enter_dpidle(struct _mtk_btif_ *p_btif);
 int btif_exit_dpidle(struct _mtk_btif_ *p_btif);
@@ -316,7 +317,8 @@ bool btif_parser_wmt_evt(struct _mtk_btif_ *p_btif,
 				const char *sub_str,
 				unsigned int sub_len);
 void mtk_btif_read_cpu_sw_rst_debug(void);
-int btif_rx_data_path_lock(struct _mtk_btif_ *p_btif);
+struct _mtk_btif_ *btif_exp_srh_id(unsigned long u_id);
+int btif_rx_data_path_lock(struct _mtk_btif_ *p_btif, unsigned long id);
 int btif_rx_data_path_unlock(struct _mtk_btif_ *p_btif);
 int btif_rx_buf_has_pending_data(struct _mtk_btif_ *p_btif);
 int btif_rx_dma_has_pending_data(struct _mtk_btif_ *p_btif);

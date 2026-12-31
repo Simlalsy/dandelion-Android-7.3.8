@@ -944,6 +944,18 @@ static INT32 wmt_core_stp_init(VOID)
 	return 0;
 }
 
+static INT32 wmt_core_stop_btif(VOID)
+{
+	ULONG ctrlPa1 = 0, ctrlPa2 = 0;
+	INT32 ret;
+
+	/* A reset request can clear STP_OPEN before the transport has stopped. */
+	ret = wmt_core_ctrl(WMT_CTRL_STP_CLOSE, &ctrlPa1, &ctrlPa2);
+	if (ret)
+		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_STOPPING;
+	return ret;
+}
+
 static INT32 wmt_core_stp_deinit(VOID)
 {
 	INT32 iRet;
@@ -973,6 +985,11 @@ deinit_ic_ops_done:
 	ctrlPa1 = WMT_STP_CONF_EN;
 	ctrlPa2 = 0;
 	iRet += wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+	if (gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF) {
+		if (iRet)
+			WMT_WARN_FUNC("STP configuration failed before close (%d)\n", iRet);
+		return wmt_core_stop_btif();
+	}
 	ctrlPa1 = 0;
 	ctrlPa2 = 0;
 	iRet += wmt_core_ctrl(WMT_CTRL_STP_CLOSE, &ctrlPa1, &ctrlPa2);
@@ -1194,6 +1211,10 @@ static INT32 opfunc_pwr_on(P_WMT_OP pWmtOp)
 	ULONG ctrlPa1;
 	ULONG ctrlPa2;
 
+	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_STOPPING) {
+		WMT_ERR_FUNC("WMT-CORE: BTIF stop pending, refusing power on\n");
+		return -EBUSY;
+	}
 	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] != DRV_STS_POWER_OFF) {
 		WMT_ERR_FUNC("WMT-CORE: already powered on, WMT DRV_STS_[0x%x]\n",
 			     gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT]);
@@ -1256,13 +1277,18 @@ static INT32 opfunc_pwr_off(P_WMT_OP pWmtOp)
 		osal_assert(0);
 		return -WMT_ERRCODE_READYTO_OFF;
 	}
-	/* wmt and stp are initialized successfully */
 	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_FUNC_ON) {
 		iRet = wmt_core_stp_deinit();
 		if (iRet) {
 			WMT_WARN_FUNC("wmt_core_stp_deinit fail (%d)\n", iRet);
-			/*should let run to power down chip */
+			if (gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF)
+				return iRet;
 		}
+	} else if (gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF) {
+		/* STP can fail after opening BTIF but before reaching FUNC_ON. */
+		iRet = wmt_core_stop_btif();
+		if (iRet)
+			return iRet;
 	}
 
 	if (wmt_lib_power_lock_aquire() == 0) {
@@ -1296,6 +1322,11 @@ static INT32 opfunc_func_on(P_WMT_OP pWmtOp)
 		WMT_ERR_FUNC("abnormal Fun(%d)\n", drvType);
 		osal_assert(0);
 		return -1;
+	}
+
+	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_STOPPING) {
+		WMT_ERR_FUNC("func(%d) rejected, BTIF stop pending\n", drvType);
+		return -EBUSY;
 	}
 
 	/* Check abnormal state */
@@ -1379,6 +1410,7 @@ static INT32 opfunc_func_on(P_WMT_OP pWmtOp)
 static INT32 opfunc_func_off(P_WMT_OP pWmtOp)
 {
 	INT32 iRet = -1;
+	INT32 pwrRet;
 	UINT32 drvType = pWmtOp->au4OpData[0];
 
 	/* Check abnormal type */
@@ -1387,6 +1419,9 @@ static INT32 opfunc_func_off(P_WMT_OP pWmtOp)
 		osal_assert(0);
 		return -1;
 	}
+
+	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_STOPPING)
+		return opfunc_try_pwr_off(pWmtOp);
 
 	/* Check abnormal state */
 	if (gMtkWmtCtx.eDrvStatus[drvType] >= DRV_STS_MAX) {
@@ -1443,7 +1478,9 @@ static INT32 opfunc_func_off(P_WMT_OP pWmtOp)
 	}
 
 	/* check all sub-func and do power off */
-	opfunc_try_pwr_off(pWmtOp);
+	pwrRet = opfunc_try_pwr_off(pWmtOp);
+	if (pwrRet && !iRet && gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF)
+		iRet = pwrRet;
 	wmt_core_dump_func_state("AF FUNC OFF");
 	return iRet;
 }
@@ -1567,14 +1604,25 @@ static INT32 opfunc_exit(P_WMT_OP pWmtOp)
 static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 {
 	INT32 ret = -1;
+	bool confirmed = false;
+	MTKSTP_PSM_ACTION_T result;
 	UINT32 u4_result = 0;
 	UINT32 evt_len;
 	UINT8 evt_buf[16] = { 0 };
 	ULONG ctrlPa1 = 0;
 	ULONG ctrlPa2 = 0;
 
-	typedef INT32(*STP_PSM_CB) (const MTKSTP_PSM_ACTION_T);
+	typedef INT32(*STP_PSM_CB) (const MTKSTP_PSM_ACTION_T, ULONG);
 	STP_PSM_CB psm_cb = NULL;
+	ULONG id = pWmtOp->au4OpData[2];
+
+	if (!id || id != stp_psm_request_id())
+		return -ECANCELED;
+	if (gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF &&
+	    (mtk_wcn_stp_coredump_start_get() || mtk_wcn_stp_get_wmt_trg_assert())) {
+		ret = -EIO;
+		goto pwr_sv_done;
+	}
 
 	if (pWmtOp->au4OpData[0] == SLEEP) {
 		WMT_DBG_FUNC("**** Send sleep command\n");
@@ -1590,7 +1638,11 @@ static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 		}
 
 		evt_len = sizeof(WMT_SLEEP_EVT);
+		if (id != stp_psm_request_id())
+			return -ECANCELED;
 		ret = wmt_core_rx(evt_buf, evt_len, &u4_result);
+		if (id != stp_psm_request_id())
+			return -ECANCELED;
 		if (ret || (u4_result != evt_len)) {
 			wmt_core_rx_flush(WMT_TASK_INDX);
 			WMT_ERR_FUNC
@@ -1612,6 +1664,7 @@ static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 			mtk_wcn_stp_dbg_dump_package();
 			goto pwr_sv_done;
 		}
+		confirmed = true;
 		WMT_DBG_FUNC("Send sleep command OK!\n");
 	} else if (pWmtOp->au4OpData[0] == WAKEUP) {
 		if (mtk_wcn_stp_is_btif_fullset_mode()) {
@@ -1626,6 +1679,8 @@ static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 			ret =
 				wmt_core_tx((const PUINT8)WMT_WAKEUP_CMD, sizeof(WMT_WAKEUP_CMD), &u4_result, 1);
 			if (ret || (u4_result != sizeof(WMT_WAKEUP_CMD))) {
+				if (id != stp_psm_request_id())
+					return -ECANCELED;
 				wmt_core_rx_flush(WMT_TASK_INDX);
 				WMT_ERR_FUNC("wmt_core: WAKEUP_CMD ret(%d) cmd len err(%d, %zu)\n",
 						ret, u4_result, sizeof(WMT_WAKEUP_CMD));
@@ -1633,7 +1688,11 @@ static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 			}
 		}
 		evt_len = sizeof(WMT_WAKEUP_EVT);
+		if (id != stp_psm_request_id())
+			return -ECANCELED;
 		ret = wmt_core_rx(evt_buf, evt_len, &u4_result);
+		if (id != stp_psm_request_id())
+			return -ECANCELED;
 		if (ret || (u4_result != evt_len)) {
 			WMT_ERR_FUNC
 				("wmt_core: read WAKEUP_EVT fail(%d) len(%d, %d), host grigger firmaware assert\n",
@@ -1654,6 +1713,7 @@ static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 			mtk_wcn_stp_dbg_dump_package();
 			goto pwr_sv_done;
 		}
+		confirmed = true;
 		WMT_DBG_FUNC("Send wakeup command OK!\n");
 	} else if (pWmtOp->au4OpData[0] == HOST_AWAKE) {
 		WMT_DBG_FUNC("**** Send host awake command\n");
@@ -1670,7 +1730,11 @@ static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 		}
 
 		evt_len = sizeof(WMT_HOST_AWAKE_EVT);
+		if (id != stp_psm_request_id())
+			return -ECANCELED;
 		ret = wmt_core_rx(evt_buf, evt_len, &u4_result);
+		if (id != stp_psm_request_id())
+			return -ECANCELED;
 		if (ret || (u4_result != evt_len)) {
 			wmt_core_rx_flush(WMT_TASK_INDX);
 			WMT_ERR_FUNC
@@ -1693,17 +1757,24 @@ static INT32 opfunc_pwr_sv(P_WMT_OP pWmtOp)
 			mtk_wcn_stp_dbg_dump_package();
 			/* goto pwr_sv_done; */
 		} else {
+			confirmed = true;
 			WMT_DBG_FUNC("Send host awake command OK!\n");
 		}
 	}
 pwr_sv_done:
 
 	if (pWmtOp->au4OpData[0] < STP_PSM_MAX_ACTION) {
+		result = pWmtOp->au4OpData[0];
+		if (!confirmed && gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF) {
+			result = ROLL_BACK;
+			if (!ret)
+				ret = -EIO;
+		}
 		psm_cb = (STP_PSM_CB) pWmtOp->au4OpData[1];
 		WMT_DBG_FUNC("Do STP-CB! %zu %p\n", pWmtOp->au4OpData[0],
 			     (PVOID) pWmtOp->au4OpData[1]);
 		if (psm_cb != NULL) {
-			psm_cb(pWmtOp->au4OpData[0]);
+			psm_cb(result, id);
 		} else {
 			WMT_ERR_FUNC
 			    ("fatal error !!!, psm_cb = %p, god, someone must have corrupted our memory.\n",
@@ -1766,6 +1837,10 @@ INT32 wmt_core_lpbk_do_stp_init(void)
 	ULONG ctrlPa1 = 0;
 	ULONG ctrlPa2 = 0;
 
+	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_STOPPING) {
+		WMT_ERR_FUNC("WMT-CORE: BTIF stop pending, refusing loopback STP open\n");
+		return -EBUSY;
+	}
 	ctrlPa1 = 0;
 	ctrlPa2 = 0;
 	iRet = wmt_core_ctrl(WMT_CTRL_STP_OPEN, &ctrlPa1, &ctrlPa2);
@@ -2195,22 +2270,19 @@ static INT32 opfunc_hw_rst(P_WMT_OP pWmtOp)
 	else
 		WMT_INFO_FUNC("WMT-CORE: [HW RST] WMT_CTRL_POWER_OFF ok (%d)", iRet);
 #endif
-	gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_POWER_OFF;
+	if (gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF && wmt_core_stop_btif())
+		return -1;
 
-    /*-->PesetCombo chip*/
+	gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_POWER_OFF;
 	iRet = wmt_core_ctrl(WMT_CTRL_HW_RST, &ctrlPa1, &ctrlPa2);
 	if (iRet)
-		WMT_ERR_FUNC("WMT-CORE: -->[HW RST] fail iRet(%d)\n", iRet);
-	else
-		WMT_INFO_FUNC("WMT-CORE: -->[HW RST] ok\n");
-
-	/* 4  close stp */
-	ctrlPa1 = 0;
-	ctrlPa2 = 0;
-	iRet = wmt_core_ctrl(WMT_CTRL_STP_CLOSE, &ctrlPa1, &ctrlPa2);
-	if (iRet) {
-		WMT_ERR_FUNC("WMT-CORE: wmt close stp failed\n");
-		return -1;
+		WMT_ERR_FUNC("WMT-CORE: [HW RST] fail iRet(%d)\n", iRet);
+	if (gMtkWmtCtx.wmtHifConf.hifType != WMT_HIF_BTIF) {
+		ctrlPa1 = 0;
+		ctrlPa2 = 0;
+		iRet = wmt_core_ctrl(WMT_CTRL_STP_CLOSE, &ctrlPa1, &ctrlPa2);
+		if (iRet)
+			return -1;
 	}
 
 	wmt_core_dump_func_state("AF HW RST");
@@ -2221,13 +2293,19 @@ static INT32 opfunc_sw_rst(P_WMT_OP pWmtOp)
 {
 	INT32 iRet = -1;
 
+	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_STOPPING) {
+		WMT_ERR_FUNC("WMT-CORE: BTIF stop pending, refusing software reset\n");
+		return -EBUSY;
+	}
 	iRet = wmt_core_stp_init();
 	if (iRet == 0) {
 		WMT_INFO_FUNC("WMT-CORE: SW Rst succeed\n");
 		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_FUNC_ON;
 	} else {
 		WMT_ERR_FUNC("WMT-CORE: SW Rst failed\n");
-		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] = DRV_STS_POWER_OFF;
+		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] =
+			gMtkWmtCtx.wmtHifConf.hifType == WMT_HIF_BTIF ?
+			DRV_STS_POWER_ON : DRV_STS_POWER_OFF;
 	}
 
 	return iRet;
@@ -3413,6 +3491,11 @@ static INT32 opfunc_wlan_probe(P_WMT_OP pWmtOp)
 	INT32 iRet;
 	UINT32 drvType = pWmtOp->au4OpData[0];
 
+	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_STOPPING) {
+		WMT_ERR_FUNC("WLAN probe rejected, BTIF stop pending\n");
+		atomic_set(&g_wifi_on_off_ready, 0);
+		return -EBUSY;
+	}
 
 	iRet = wmt_lib_wlan_lock_aquire();
 	atomic_set(&g_wifi_on_off_ready, 0);
@@ -3555,10 +3638,12 @@ static INT32 opfunc_try_pwr_off(P_WMT_OP pWmtOp)
 {
 	INT32 iRet = 0;
 	UINT32 drvType = pWmtOp->au4OpData[0];
+	MTK_WCN_BOOL stopping =
+		gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] == DRV_STS_STOPPING;
 
 	if (atomic_read(&g_wifi_on_off_ready) == 1) {
 		WMT_INFO_FUNC("wlan on/off procedure will be started, do not power off now.\n");
-		return iRet;
+		return stopping ? -EBUSY : iRet;
 	}
 
 	/* Why it can use try lock?
@@ -3567,7 +3652,7 @@ static INT32 opfunc_try_pwr_off(P_WMT_OP pWmtOp)
 	 */
 	if (wmt_lib_wlan_lock_trylock() == 0) {
 		WMT_INFO_FUNC("Can't lock wlan mutex which might be held by wlan on/off procedure.\n");
-		return iRet;
+		return stopping ? -EBUSY : iRet;
 	}
 
 	if ((gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_BT] == DRV_STS_POWER_OFF) &&
@@ -3588,6 +3673,8 @@ static INT32 opfunc_try_pwr_off(P_WMT_OP pWmtOp)
 				     iRet, drvType);
 			osal_assert(0);
 		}
+	} else if (stopping) {
+		iRet = -EBUSY;
 	}
 	wmt_lib_wlan_lock_release();
 	return iRet;

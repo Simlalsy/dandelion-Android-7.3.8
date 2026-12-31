@@ -88,6 +88,7 @@ int hal_btif_hw_init(struct _MTK_BTIF_INFO_STR_ *p_btif);
  * RETURNS
  *  0 means success, negative means fail
  *****************************************************************************/
+int hal_btif_rx_ier_ctrl(struct _MTK_BTIF_INFO_STR_ *p_btif, bool en);
 int hal_btif_rx_cb_reg(struct _MTK_BTIF_INFO_STR_ *p_btif_info,
 		       btif_rx_buf_write rx_cb);
 

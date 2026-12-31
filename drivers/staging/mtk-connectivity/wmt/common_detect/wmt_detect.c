@@ -45,6 +45,10 @@ static ENUM_WMT_CHIP_TYPE g_chip_type = WMT_CHIP_TYPE_INVALID;
 
 static int wmt_detect_open(struct inode *inode, struct file *file)
 {
+#ifdef MODULE
+	if (module_is_coming(THIS_MODULE))
+		return -EAGAIN;
+#endif
 	WMT_DETECT_PR_INFO("open major %d minor %d (pid %d)\n", imajor(inode), iminor(inode), current->pid);
 
 	return 0;
@@ -156,6 +160,7 @@ static long WMT_compat_detect_ioctl(struct file *filp, unsigned int cmd, unsigne
 }
 #endif
 const struct file_operations gWmtDetectFops = {
+	.owner = THIS_MODULE,
 	.open = wmt_detect_open,
 	.release = wmt_detect_close,
 	.read = wmt_detect_read,
@@ -303,77 +308,68 @@ static struct platform_driver wmt_detect_driver = {
 static int wmt_detect_driver_init(void)
 {
 	dev_t devID = MKDEV(gWmtDetectMajor, 0);
-	int cdevErr = -1;
-	int ret = -1;
+	int ret;
 
-	/*init SDIO-DETECT module */
-	sdio_detect_init();
+	ret = sdio_detect_init();
+	if (ret)
+		return ret;
 
 #ifdef MTK_WCN_COMBO_CHIP_SUPPORT
 	ret = platform_driver_register(&wmt_detect_driver);
 	if (ret)
-		WMT_DETECT_PR_ERR("platform driver register fail ret:%d\n", ret);
+		goto err_detect;
 #endif
 
 	ret = register_chrdev_region(devID, WMT_DETECT_DEV_NUM, WMT_DETECT_DRVIER_NAME);
-	if (ret) {
-		WMT_DETECT_PR_ERR("fail to register chrdev\n");
-		goto err0;
-	}
+	if (ret)
+		goto err_platform;
 
 	cdev_init(&gWmtDetectCdev, &gWmtDetectFops);
 	gWmtDetectCdev.owner = THIS_MODULE;
-
-	cdevErr = cdev_add(&gWmtDetectCdev, devID, WMT_DETECT_DEV_NUM);
-	if (cdevErr) {
-		WMT_DETECT_PR_ERR("cdev_add() fails (%d)\n", cdevErr);
-		goto err1;
-	}
+	ret = cdev_add(&gWmtDetectCdev, devID, WMT_DETECT_DEV_NUM);
+	if (ret)
+		goto err_region;
 
 	pDetectClass = class_create(WMT_DETECT_DEVICE_NAME);
 	if (IS_ERR(pDetectClass)) {
-		WMT_DETECT_PR_ERR("class create fail, error code(%ld)\n", PTR_ERR(pDetectClass));
-		goto err1;
+		ret = PTR_ERR(pDetectClass);
+		pDetectClass = NULL;
+		goto err_cdev;
 	}
 
 	pDetectDev = device_create(pDetectClass, NULL, devID, NULL, WMT_DETECT_DEVICE_NAME);
 	if (IS_ERR(pDetectDev)) {
-		WMT_DETECT_PR_ERR("device create fail, error code(%ld)\n", PTR_ERR(pDetectDev));
-		goto err2;
+		ret = PTR_ERR(pDetectDev);
+		pDetectDev = NULL;
+		goto err_class;
+	}
+
+	ret = wmt_klaunch_start();
+	if (ret) {
+		WMT_DETECT_PR_ERR("klaunch start failed ret:%d\n", ret);
+		goto err_device;
 	}
 
 	WMT_DETECT_PR_INFO("driver(major %d) installed success\n", gWmtDetectMajor);
-
-	/* a failure is logged loudly and leaves /dev/wmtdetect usable */
-	wmt_klaunch_start();
-
 	return 0;
 
-err2:
-
-	if (pDetectClass) {
-		class_destroy(pDetectClass);
-		pDetectClass = NULL;
-	}
-
-err1:
-
-	if (cdevErr == 0)
-		cdev_del(&gWmtDetectCdev);
-
-	if (ret == 0) {
-		unregister_chrdev_region(devID, WMT_DETECT_DEV_NUM);
-		gWmtDetectMajor = -1;
-	}
-
-err0:
-	sdio_detect_exit();
-
+err_device:
+	device_destroy(pDetectClass, devID);
+	pDetectDev = NULL;
+err_class:
+	class_destroy(pDetectClass);
+	pDetectClass = NULL;
+err_cdev:
+	cdev_del(&gWmtDetectCdev);
+err_region:
+	unregister_chrdev_region(devID, WMT_DETECT_DEV_NUM);
+err_platform:
 #ifdef MTK_WCN_COMBO_CHIP_SUPPORT
 	platform_driver_unregister(&wmt_detect_driver);
+err_detect:
 #endif
-
-	return ret ? ret : -1;
+	sdio_detect_exit();
+	return ret;
 }
 
 static void wmt_detect_driver_exit(void)

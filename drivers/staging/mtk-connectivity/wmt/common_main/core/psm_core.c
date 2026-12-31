@@ -20,6 +20,7 @@
 #include "wmt_exp.h"
 #include <mtk_wcn_cmb_stub.h>
 #include <linux/timer.h>
+#include <linux/mutex.h>
 
 INT32 gPsmDbgLevel = STP_PSM_LOG_INFO;
 MTKSTP_PSM_T stp_psm_i;
@@ -33,6 +34,12 @@ static UINT32 g_opid_record_num;
 
 static UINT32 stp_traffic_start;
 static UINT32 stp_traffic_current;
+static DEFINE_MUTEX(psm_transition_lock);
+static ULONG psm_sequence;
+static ULONG psm_pending;
+static MTKSTP_PSM_ACTION_T psm_expected;
+static MTKSTP_PSM_ACTION_T psm_reply;
+
 
 #define STP_PSM_PR_LOUD(fmt, arg...) \
 do { \
@@ -320,13 +327,34 @@ static INT32 _stp_psm_is_redundant_active_op(P_OSAL_OP pOp, P_OSAL_OP_Q pOpQ)
 
 }
 
+static VOID _stp_psm_finish_locked(MTKSTP_PSM_T *psm, P_OSAL_OP op, INT32 result)
+{
+	/* A timed-out submitter can drop its reference at any point. */
+	if (osal_op_is_wait_for_signal(op))
+		osal_op_raise_signal(op, result);
+	if (atomic_dec_and_test(&op->ref_count))
+		RB_PUT(&psm->rFreeOpQ, op);
+}
+
+static VOID _stp_psm_cancel_active(MTKSTP_PSM_T *psm)
+{
+	P_OSAL_OP op;
+
+	osal_lock_unsleepable_lock(&psm->wq_spinlock);
+	while (!RB_EMPTY(&psm->rActiveOpQ)) {
+		RB_GET(&psm->rActiveOpQ, op);
+		_stp_psm_finish_locked(psm, op, -ECANCELED);
+	}
+	psm->last_active_opId = STP_OPID_PSM_INALID;
+	osal_unlock_unsleepable_lock(&psm->wq_spinlock);
+}
+
 static INT32 _stp_psm_clean_up_redundant_active_op(P_OSAL_OP_Q pOpQ)
 {
 	UINT32 prev_opId = 0;
 	UINT32 prev_prev_opId = 0;
 
 	P_OSAL_OP pOp;
-	P_OSAL_OP_Q pFreeOpQ = &stp_psm->rFreeOpQ;
 
 	if (pOpQ == &stp_psm->rActiveOpQ) {
 		/* sleep , wakeup | sleep, --> null | sleep (x) */
@@ -349,18 +377,12 @@ static INT32 _stp_psm_clean_up_redundant_active_op(P_OSAL_OP_Q pOpQ)
 				&& prev_prev_opId == STP_OPID_PSM_SLEEP)
 			    ) {
 				RB_GET(pOpQ, pOp);
-				RB_PUT(pFreeOpQ, pOp);
+				_stp_psm_finish_locked(stp_psm, pOp, -ECANCELED);
 				RB_GET(pOpQ, pOp);
-				RB_PUT(pFreeOpQ, pOp);
+				_stp_psm_finish_locked(stp_psm, pOp, -ECANCELED);
 			} else if (prev_opId == prev_prev_opId) {
 				RB_GET(pOpQ, pOp);
-				if (!pOp) {
-					STP_PSM_PR_DBG("RB_GET pOp == NULL\n");
-				} else {
-					STP_PSM_PR_DBG("redundant opId(%d) found, remove it\n",
-						 pOp->op.opId);
-				}
-				RB_PUT(pFreeOpQ, pOp);
+				_stp_psm_finish_locked(stp_psm, pOp, -ECANCELED);
 			} else
 			    if ((prev_opId == STP_OPID_PSM_WAKEUP
 				 && prev_prev_opId == STP_OPID_PSM_HOST_AWAKE)
@@ -369,7 +391,7 @@ static INT32 _stp_psm_clean_up_redundant_active_op(P_OSAL_OP_Q pOpQ)
 				STP_PSM_PR_WARN("prev_opId(%d), prev_prev_opId(%d)\n", prev_opId,
 						  prev_prev_opId);
 				RB_GET(pOpQ, pOp);
-				RB_PUT(pFreeOpQ, pOp);
+				_stp_psm_finish_locked(stp_psm, pOp, -ECANCELED);
 			} else {
 				STP_PSM_PR_ERR
 				    ("prev_opId(%d), prev_prev_opId(%d), this should never happen!!!\n",
@@ -408,14 +430,7 @@ static INT32 _stp_psm_put_op(MTKSTP_PSM_T *stp_psm, P_OSAL_OP_Q pOpQ, P_OSAL_OP 
 
 			_stp_psm_clean_up_redundant_active_op(pOpQ);
 		} else {
-			/*redundant opId, mark ret as success */
-			P_OSAL_OP_Q pFreeOpQ = &stp_psm->rFreeOpQ;
-
-			if (!RB_FULL(pFreeOpQ))
-				RB_PUT(pFreeOpQ, pOp);
-			else
-				osal_assert(!RB_FULL(pFreeOpQ));
-			ret = 0;
+			_stp_psm_finish_locked(stp_psm, pOp, -ECANCELED);
 		}
 	} else {
 		if (!RB_FULL(pOpQ))
@@ -496,7 +511,8 @@ INT32 _stp_psm_put_act_op(MTKSTP_PSM_T *stp_psm, P_OSAL_OP pOp)
 		/* check result */
 		wait_ret = osal_wait_for_signal_timeout(&pOp->signal, &stp_psm->PSMd);
 		STP_PSM_PR_DBG("wait completion:%d\n", wait_ret);
-		if (!wait_ret) {
+		if (wait_ret <= 0) {
+			bRet = 0;
 			STP_PSM_PR_ERR("wait completion timeout\n");
 			/* TODO: how to handle it? retry? */
 		} else {
@@ -509,8 +525,7 @@ INT32 _stp_psm_put_act_op(MTKSTP_PSM_T *stp_psm, P_OSAL_OP pOp)
 
 	if (stp_psm && pOp && atomic_dec_and_test(&pOp->ref_count)) {
 		/* put Op back to freeQ */
-		bRet = _stp_psm_put_op(stp_psm, &stp_psm->rFreeOpQ, pOp);
-		if (bRet == 0)
+		if (!_stp_psm_put_op(stp_psm, &stp_psm->rFreeOpQ, pOp))
 			STP_PSM_PR_WARN("+++++++++++ Put op active free fail, maybe disable/enable psm\n");
 	}
 
@@ -546,14 +561,8 @@ static INT32 _stp_psm_proc(PVOID pvData)
 		pOp = NULL;
 		osal_wait_for_event(&stp_psm->STPd_event, _stp_psm_wait_for_msg, (PVOID) stp_psm);
 
-		/* we set reset flag when calling stp_reset after cleanup all op. */
-		if (osal_test_bit(STP_PSM_RESET_EN, &stp_psm->flag)) {
-			osal_clear_bit(STP_PSM_RESET_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-		}
 		if (osal_thread_should_stop(&stp_psm->PSMd)) {
 			STP_PSM_PR_INFO("should stop now...\n");
-			/* TODO: clean up active opQ */
 			break;
 		}
 
@@ -583,18 +592,14 @@ handler_done:
 			STP_PSM_PR_WARN("opid id(0x%x)(%s) error(%d)\n", id,
 					(id >= 4) ? ("???") : (g_psm_op_name[id]), result);
 
-		if (atomic_dec_and_test(&pOp->ref_count)) {
-			/* put Op back to freeQ */
-			if (_stp_psm_put_op(stp_psm, &stp_psm->rFreeOpQ, pOp) == 0)
-				STP_PSM_PR_WARN
-					("+++++++++++ Put op to FreeOpQ fail, maybe disable/enable psm\n");
-		} else if (osal_op_is_wait_for_signal(pOp)) {
-			osal_op_raise_signal(pOp, result);
-		}
+		osal_lock_unsleepable_lock(&stp_psm->wq_spinlock);
+		_stp_psm_finish_locked(stp_psm, pOp, result);
+		osal_unlock_unsleepable_lock(&stp_psm->wq_spinlock);
 
 		if (id == STP_OPID_PSM_EXIT)
 			break;
 	}
+	_stp_psm_cancel_active(stp_psm);
 	STP_PSM_PR_INFO("exits\n");
 
 	return 0;
@@ -782,7 +787,6 @@ static inline INT32 _stp_psm_notify_wmt_host_awake_wq(MTKSTP_PSM_T *stp_psm)
 	pOp->op.opId = STP_OPID_PSM_HOST_AWAKE;
 	pOp->signal.timeoutValue = 0;
 	bRet = _stp_psm_put_act_op(stp_psm, pOp);
-	STP_PSM_PR_DBG("OPID(%d) type(%zd) bRet(%d)\n\n", pOp->op.opId, pOp->op.au4OpData[0], bRet);
 	retval = (bRet == 0) ? (STP_PSM_OPERATION_FAIL) : 0;
 	return retval;
 }
@@ -803,10 +807,6 @@ static inline INT32 _stp_psm_notify_wmt_wakeup_wq(MTKSTP_PSM_T *stp_psm)
 	pOp->op.opId = STP_OPID_PSM_WAKEUP;
 	pOp->signal.timeoutValue = 0;
 	bRet = _stp_psm_put_act_op(stp_psm, pOp);
-	if (bRet == 0) {
-		STP_PSM_PR_WARN("OPID(%d) type(%zd) bRet(%s)\n\n",
-				pOp->op.opId, pOp->op.au4OpData[0], "fail");
-	}
 	retval = (bRet == 0) ? (STP_PSM_OPERATION_FAIL) : (STP_PSM_OPERATION_SUCCESS);
 	return retval;
 }
@@ -835,50 +835,43 @@ static inline INT32 _stp_psm_notify_wmt_sleep_wq(MTKSTP_PSM_T *stp_psm)
 	pOp->op.opId = STP_OPID_PSM_SLEEP;
 	pOp->signal.timeoutValue = 0;
 	bRet = _stp_psm_put_act_op(stp_psm, pOp);
-	STP_PSM_PR_DBG("OPID(%d) type(%zd) bRet(%d)\n\n", pOp->op.opId, pOp->op.au4OpData[0], bRet);
 	retval = (bRet == 0) ? (STP_PSM_OPERATION_FAIL) : 1;
 	return retval;
 }
 
 /*internal function*/
 
+static MTKSTP_PSM_ACTION_T _stp_psm_end_request(MTKSTP_PSM_T *psm)
+{
+	MTKSTP_PSM_ACTION_T reply;
+
+	osal_lock_unsleepable_lock(&psm->wq_spinlock);
+	WRITE_ONCE(psm_pending, 0);
+	reply = psm_reply;
+	osal_unlock_unsleepable_lock(&psm->wq_spinlock);
+	return reply;
+}
+
 static inline INT32 _stp_psm_reset(MTKSTP_PSM_T *stp_psm)
 {
-	INT32 i = 0;
-	P_OSAL_OP_Q pOpQ;
-	P_OSAL_OP pOp;
 	INT32 ret = 0;
 
 	STP_PSM_PR_DBG("PSM MODE RESET=============================>\n\r");
 	STP_PSM_PR_DBG("_stp_psm_reset\n");
-	STP_PSM_PR_DBG("reset-wake_lock(%d)\n", osal_wake_lock_count(&stp_psm->wake_lock));
-	osal_wake_unlock(&stp_psm->wake_lock);
-	STP_PSM_PR_DBG("reset-wake_lock(%d)\n", osal_wake_lock_count(&stp_psm->wake_lock));
-	/* --> serialized the request from wmt <--// */
 	ret = osal_lock_sleepable_lock(&stp_psm->user_lock);
 	if (ret) {
 		STP_PSM_PR_ERR("--->lock stp_psm->user_lock failed, ret=%d\n", ret);
 		return ret;
 	}
-	/* --> disable psm <--// */
+	mutex_lock(&psm_transition_lock);
+	_stp_psm_end_request(stp_psm);
+	if (osal_wake_lock_count(&stp_psm->wake_lock))
+		osal_wake_unlock(&stp_psm->wake_lock);
 	stp_psm->flag.data = 0;
 	osal_set_bit(STP_PSM_WMT_EVENT_DISABLE_MONITOR, &stp_psm->flag);
 	_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
 	_stp_psm_stop_monitor(stp_psm);
-	/* --> prepare the op list <--// */
-	osal_lock_unsleepable_lock(&(stp_psm->wq_spinlock));
-	RB_INIT(&stp_psm->rFreeOpQ, STP_OP_BUF_SIZE);
-	RB_INIT(&stp_psm->rActiveOpQ, STP_OP_BUF_SIZE);
-	/* stp_psm->current_active_op = NULL; */
-	stp_psm->last_active_opId = STP_OPID_PSM_INALID;
-	pOpQ = &stp_psm->rFreeOpQ;
-	for (i = 0; i < STP_OP_BUF_SIZE; i++) {
-		if (!RB_FULL(pOpQ)) {
-			pOp = &stp_psm->arQue[i];
-			RB_PUT(pOpQ, pOp);
-		}
-	}
-	osal_unlock_unsleepable_lock(&(stp_psm->wq_spinlock));
+	_stp_psm_cancel_active(stp_psm);
 	/* --> clean up interal data structure<--// */
 	_stp_psm_set_state(stp_psm, ACT);
 	/*psm_fifo_lock(stp_psm);*/
@@ -886,394 +879,221 @@ static inline INT32 _stp_psm_reset(MTKSTP_PSM_T *stp_psm)
 	osal_fifo_reset(&stp_psm->hold_fifo);
 	/*psm_fifo_unlock(stp_psm);*/
 	osal_unlock_sleepable_lock(&stp_psm->hold_fifo_spinlock_global);
-	/* --> stop psm thread wait <--*/
-	osal_set_bit(STP_PSM_RESET_EN, &stp_psm->flag);
-	_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
+	mutex_unlock(&psm_transition_lock);
 	osal_trigger_event(&stp_psm->wait_wmt_q);
 	osal_unlock_sleepable_lock(&stp_psm->user_lock);
 	STP_PSM_PR_DBG("PSM MODE RESET<============================\n\r");
 	return STP_PSM_OPERATION_SUCCESS;
 }
 
+ULONG stp_psm_request_id(VOID)
+{
+	return READ_ONCE(psm_pending);
+}
+
 static INT32 _stp_psm_wait_wmt_event(PVOID pvData)
 {
-	MTKSTP_PSM_T *stp_psm = (MTKSTP_PSM_T *) pvData;
-
-	STP_PSM_PR_DBG("%s, stp_psm->flag= %ld\n", __func__, stp_psm->flag.data);
-	osal_ftrace_print("%s, stp_psm->flag= %ld\n", __func__, stp_psm->flag.data);
-
-	return (osal_test_bit(STP_PSM_WMT_EVENT_SLEEP_EN, &stp_psm->flag)) ||
-		(osal_test_bit(STP_PSM_WMT_EVENT_WAKEUP_EN, &stp_psm->flag)) ||
-		(osal_test_bit(STP_PSM_WMT_EVENT_ROLL_BACK_EN, &stp_psm->flag)) ||
-		(osal_test_bit(STP_PSM_RESET_EN, &stp_psm->flag));
-
+	return !stp_psm_request_id() || READ_ONCE(psm_reply) != STP_PSM_MAX_ACTION;
 }
 
 
-static inline INT32 _stp_psm_wait_wmt_event_wq(MTKSTP_PSM_T *stp_psm)
-{
-
-	INT32 retval = 0;
-	PUINT8 pbuf = NULL;
-	INT32 len = 0;
-
-	if (stp_psm == NULL)
-		return STP_PSM_OPERATION_FAIL;
-	osal_wait_for_event_timeout(&stp_psm->wait_wmt_q, _stp_psm_wait_wmt_event, (PVOID) stp_psm);
-
-	if (mtk_wcn_stp_get_wmt_trg_assert() == 1 || mtk_wcn_stp_coredump_start_get() == 1) {
-		STP_PSM_PR_INFO("Host/Fw already triggered assert. Skip psm operation.\n");
-		return STP_PSM_OPERATION_FAIL;
-	}
-
-	if (osal_test_bit(STP_PSM_WMT_EVENT_WAKEUP_EN, &stp_psm->flag)) {
-		osal_clear_bit(STP_PSM_WMT_EVENT_WAKEUP_EN, &stp_psm->flag);
-		_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-		/* osal_lock_unsleepable_lock(&stp_psm->flagSpinlock); */
-		/* STP send data here: STP enqueue data to psm buffer. */
-		_stp_psm_release_data(stp_psm);
-		/* STP send data here: STP enqueue data to psm buffer. We release packet by the next one. */
-		osal_clear_bit(STP_PSM_BLOCK_DATA_EN, &stp_psm->flag);
-		_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-		/* STP send data here: STP sends data directly without PSM. */
-		_stp_psm_set_state(stp_psm, ACT);
-		/* osal_unlock_unsleepable_lock(&stp_psm->flagSpinlock); */
-		if (stp_psm_is_quick_ps_support())
-			stp_psm_notify_wmt_sleep(stp_psm);
-		else
-			_stp_psm_start_monitor(stp_psm);
-	} else if (osal_test_bit(STP_PSM_WMT_EVENT_SLEEP_EN, &stp_psm->flag)) {
-		osal_clear_bit(STP_PSM_WMT_EVENT_SLEEP_EN, &stp_psm->flag);
-		_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-		_stp_psm_set_state(stp_psm, INACT);
-		STP_PSM_PR_DBG("mt_combo_plt_enter_deep_idle++\n");
-		if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
-			mt_combo_plt_enter_deep_idle(COMBO_IF_BTIF);
-		else {
-			switch (wmt_plat_get_comm_if_type()) {
-			case STP_UART_IF_TX:
-				mt_combo_plt_enter_deep_idle(COMBO_IF_UART);
-				break;
-			case STP_SDIO_IF_TX:
-				mt_combo_plt_enter_deep_idle(COMBO_IF_MSDC);
-				break;
-			default:
-				break;
-			}
-		}
-		STP_PSM_PR_DBG("mt_combo_plt_enter_deep_idle--\n");
-		STP_PSM_PR_DBG("sleep-wake_lock(%d)\n", osal_wake_lock_count(&stp_psm->wake_lock));
-		osal_wake_unlock(&stp_psm->wake_lock);
-		STP_PSM_PR_DBG("sleep-wake_lock#(%d)\n", osal_wake_lock_count(&stp_psm->wake_lock));
-
-		if (osal_wake_lock_count(&stp_psm->wake_lock) == 0 && stp_psm->update_wmt_fw_patch_chip_rst != NULL)
-			stp_psm->update_wmt_fw_patch_chip_rst();
-	} else if (osal_test_bit(STP_PSM_WMT_EVENT_ROLL_BACK_EN, &stp_psm->flag)) {
-		osal_clear_bit(STP_PSM_WMT_EVENT_ROLL_BACK_EN, &stp_psm->flag);
-		_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-		if (_stp_psm_get_state(stp_psm) == ACT_INACT) {
-			/* osal_lock_unsleepable_lock(&stp_psm->flagSpinlock); */
-			_stp_psm_release_data(stp_psm);
-			osal_clear_bit(STP_PSM_BLOCK_DATA_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			_stp_psm_set_state(stp_psm, ACT);
-			/* osal_unlock_unsleepable_lock(&stp_psm->flagSpinlock); */
-		} else if (_stp_psm_get_state(stp_psm) == INACT_ACT) {
-			_stp_psm_set_state(stp_psm, INACT);
-			STP_PSM_PR_INFO("[WARNING]PSM state rollback due too wakeup fail\n");
-		}
-	} else if (osal_test_bit(STP_PSM_RESET_EN, &stp_psm->flag)) {
-		osal_clear_bit(STP_PSM_WMT_EVENT_ROLL_BACK_EN, &stp_psm->flag);
-		_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-	} else {
-		STP_PSM_PR_ERR("state = %d, flag = %ld<== Abnormal flag be set!!\n\r",
-				stp_psm->work_state, stp_psm->flag.data);
-		mtk_wcn_wmt_dump_wmtd_backtrace();
-		/* wcn_psm_flag_trigger_collect_ftrace(); */	/* trigger collect SYS_FTRACE */
-		pbuf = "Abnormal PSM flag be set, just collect SYS_FTRACE to DB";
-		len = osal_strlen(pbuf);
-		stp_dbg_trigger_collect_ftrace(pbuf, len);
-		_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-	}
-	retval = STP_PSM_OPERATION_SUCCESS;
-	return retval;
-}
-
-static inline INT32 _stp_psm_notify_stp(MTKSTP_PSM_T *stp_psm, const MTKSTP_PSM_ACTION_T action)
-{
-
-	INT32 retval = STP_PSM_OPERATION_SUCCESS;
-
-	if (action < 0 || action >= STP_PSM_MAX_ACTION)
-		return STP_PSM_OPERATION_FAIL;
-
-	if (action == EIRQ) {
-		STP_PSM_PR_DBG("Call _stp_psm_notify_wmt_host_awake_wq\n\r");
-		_stp_psm_notify_wmt_host_awake_wq(stp_psm);
-		return STP_PSM_OPERATION_FAIL;
-	}
-	if ((_stp_psm_get_state(stp_psm) < STP_PSM_MAX_STATE) && (_stp_psm_get_state(stp_psm) >= 0)) {
-		STP_PSM_PR_DBG("state = %s, action=%s\n\r",
-				 g_psm_state[_stp_psm_get_state(stp_psm)], g_psm_action[action]);
-	}
-	/* If STP trigger WAKEUP and SLEEP, to do the job below */
-	switch (_stp_psm_get_state(stp_psm)) {
-		/* stp trigger */
-	case ACT_INACT:
-		if (action == SLEEP) {
-			STP_PSM_PR_LOUD("Action = %s, ACT_INACT state, ready to INACT\n\r",
-					  g_psm_action[action]);
-			osal_clear_bit(STP_PSM_WMT_EVENT_WAKEUP_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			osal_set_bit(STP_PSM_WMT_EVENT_SLEEP_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			/* wake_up(&stp_psm->wait_wmt_q); */
-			osal_trigger_event(&stp_psm->wait_wmt_q);
-		} else if (action == ROLL_BACK) {
-			STP_PSM_PR_LOUD("Action = %s, ACT_INACT state, back to ACT\n\r",
-					  g_psm_action[action]);
-			/* stp_psm->flag &= ~STP_PSM_WMT_EVENT_ROLL_BACK_EN; */
-			osal_set_bit(STP_PSM_WMT_EVENT_ROLL_BACK_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			/* wake_up(&stp_psm->wait_wmt_q); */
-			osal_trigger_event(&stp_psm->wait_wmt_q);
-		} else {
-			if (action < STP_PSM_MAX_ACTION) {
-				STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-						g_psm_action[action],
-						stp_psm->work_state, stp_psm->flag.data);
-			} else {
-				STP_PSM_PR_ERR("Invalid Action!!\n\r");
-			}
-			_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-
-			retval = STP_PSM_OPERATION_FAIL;
-		}
-		break;
-		/* stp trigger */
-	case INACT_ACT:
-		if (action == WAKEUP) {
-			STP_PSM_PR_LOUD("Action = %s, INACT_ACT state, ready to ACT\n\r",
-					  g_psm_action[action]);
-			osal_clear_bit(STP_PSM_WMT_EVENT_SLEEP_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			osal_set_bit(STP_PSM_WMT_EVENT_WAKEUP_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			/* wake_up(&stp_psm->wait_wmt_q); */
-			osal_trigger_event(&stp_psm->wait_wmt_q);
-		} else if (action == HOST_AWAKE) {
-			STP_PSM_PR_LOUD("Action = %s, INACT_ACT state, ready to ACT\n\r",
-					  g_psm_action[action]);
-			osal_clear_bit(STP_PSM_WMT_EVENT_SLEEP_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			osal_set_bit(STP_PSM_WMT_EVENT_WAKEUP_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			/* wake_up(&stp_psm->wait_wmt_q); */
-			osal_trigger_event(&stp_psm->wait_wmt_q);
-		} else if (action == ROLL_BACK) {
-			STP_PSM_PR_LOUD("Action = %s, INACT_ACT state, back to INACT\n\r",
-					  g_psm_action[action]);
-			/* stp_psm->flag &= ~STP_PSM_WMT_EVENT_ROLL_BACK_EN; */
-			osal_set_bit(STP_PSM_WMT_EVENT_ROLL_BACK_EN, &stp_psm->flag);
-			_stp_psm_dbg_dmp_in(g_stp_psm_dbg, stp_psm->flag.data, __LINE__);
-			/* wake_up(&stp_psm->wait_wmt_q); */
-			osal_trigger_event(&stp_psm->wait_wmt_q);
-		} else {
-			if (action < STP_PSM_MAX_ACTION) {
-				STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-						g_psm_action[action],
-						stp_psm->work_state, stp_psm->flag.data);
-			} else {
-				STP_PSM_PR_ERR("Invalid Action!!\n\r");
-			}
-			_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-			retval = STP_PSM_OPERATION_FAIL;
-		}
-		break;
-	case INACT:
-		if (action < STP_PSM_MAX_ACTION) {
-			STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-					g_psm_action[action],
-					stp_psm->work_state, stp_psm->flag.data);
-		} else {
-			STP_PSM_PR_ERR("Invalid Action!!\n\r");
-		}
-		_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-		retval = -1;
-		break;
-	case ACT:
-		if (action < STP_PSM_MAX_ACTION) {
-			STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-					g_psm_action[action],
-					stp_psm->work_state, stp_psm->flag.data);
-		} else {
-			STP_PSM_PR_ERR("Invalid Action!!\n\r");
-		}
-		_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-
-		retval = STP_PSM_OPERATION_FAIL;
-		break;
-	default:
-		/*invalid */
-		if (action < STP_PSM_MAX_ACTION) {
-			STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-					g_psm_action[action],
-					stp_psm->work_state, stp_psm->flag.data);
-		} else {
-			STP_PSM_PR_ERR("Invalid Action!!\n\r");
-		}
-		_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-
-		retval = STP_PSM_OPERATION_FAIL;
-		break;
-	}
-	return retval;
-}
-
-static inline INT32 _stp_psm_notify_wmt(MTKSTP_PSM_T *stp_psm, const MTKSTP_PSM_ACTION_T action)
+static inline INT32 _stp_psm_enter_deep_idle(VOID)
 {
 	INT32 ret = STP_PSM_OPERATION_SUCCESS;
 
-	if (stp_psm == NULL || action < 0 || action >= STP_PSM_MAX_ACTION)
-		return STP_PSM_OPERATION_FAIL;
-
-	switch (_stp_psm_get_state(stp_psm)) {
-	case ACT:
-
-		if (action == SLEEP) {
-			osal_lock_sleepable_lock(&stp_psm->user_lock);
-			if (osal_test_bit(STP_PSM_WMT_EVENT_DISABLE_MONITOR, &stp_psm->flag)) {
-				STP_PSM_PR_ERR("psm monitor disabled, can't do sleep op\n");
-				osal_unlock_sleepable_lock(&stp_psm->user_lock);
-				return STP_PSM_OPERATION_FAIL;
-			}
-
-			_stp_psm_set_state(stp_psm, ACT_INACT);
-			osal_unlock_sleepable_lock(&stp_psm->user_lock);
-			_stp_psm_release_data(stp_psm);
-
-			if (stp_psm->wmt_notify) {
-				ret = stp_psm->wmt_notify(SLEEP);
-				if (!ret)
-					_stp_psm_wait_wmt_event_wq(stp_psm);
-				else
-					STP_PSM_PR_ERR("stp_psm->wmt_notify return fail\n");
-
-			} else {
-				STP_PSM_PR_ERR("stp_psm->wmt_notify = NULL\n");
-				ret = STP_PSM_OPERATION_FAIL;
-			}
-		} else if (action == WAKEUP || action == HOST_AWAKE) {
-			STP_PSM_PR_DBG("In ACT state, dont do WAKEUP/HOST_AWAKE again\n");
-			_stp_psm_release_data(stp_psm);
-		} else {
-			STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-					g_psm_action[action],
-					stp_psm->work_state, stp_psm->flag.data);
-			_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-			ret = STP_PSM_OPERATION_FAIL;
-
+	STP_PSM_PR_DBG("mt_combo_plt_enter_deep_idle++\n");
+	if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC) {
+		ret = mt_combo_plt_enter_deep_idle(COMBO_IF_BTIF);
+	} else {
+		switch (wmt_plat_get_comm_if_type()) {
+		case STP_UART_IF_TX:
+			ret = mt_combo_plt_enter_deep_idle(COMBO_IF_UART);
+			break;
+		case STP_SDIO_IF_TX:
+			ret = mt_combo_plt_enter_deep_idle(COMBO_IF_MSDC);
+			break;
+		default:
+			break;
 		}
-
-		break;
-
-	case INACT:
-
-		if (action == WAKEUP) {
-			_stp_psm_set_state(stp_psm, INACT_ACT);
-
-			if (stp_psm->wmt_notify) {
-				STP_PSM_PR_DBG("wakeup +wake_lock(%d)\n",
-						 osal_wake_lock_count(&stp_psm->wake_lock));
-				osal_wake_lock(&stp_psm->wake_lock);
-				STP_PSM_PR_DBG("wakeup +wake_lock(%d)#\n",
-						 osal_wake_lock_count(&stp_psm->wake_lock));
-
-				STP_PSM_PR_DBG("mt_combo_plt_exit_deep_idle++\n");
-				if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
-					mt_combo_plt_exit_deep_idle(COMBO_IF_BTIF);
-				else {
-					switch (wmt_plat_get_comm_if_type()) {
-					case STP_UART_IF_TX:
-						mt_combo_plt_exit_deep_idle(COMBO_IF_UART);
-						break;
-					case STP_SDIO_IF_TX:
-						mt_combo_plt_exit_deep_idle(COMBO_IF_MSDC);
-						break;
-					default:
-						break;
-					}
-				}
-				STP_PSM_PR_DBG("mt_combo_plt_exit_deep_idle--\n");
-
-				ret = stp_psm->wmt_notify(WAKEUP);
-				if (!ret)
-					_stp_psm_wait_wmt_event_wq(stp_psm);
-				else
-					STP_PSM_PR_ERR("stp_psm->wmt_notify return fail\n");
-			} else {
-				STP_PSM_PR_ERR("stp_psm->wmt_notify = NULL\n");
-				ret = STP_PSM_OPERATION_FAIL;
-			}
-		} else if (action == HOST_AWAKE) {
-			_stp_psm_set_state(stp_psm, INACT_ACT);
-
-			if (stp_psm->wmt_notify) {
-				STP_PSM_PR_DBG("host awake +wake_lock(%d)\n",
-						 osal_wake_lock_count(&stp_psm->wake_lock));
-				osal_wake_lock(&stp_psm->wake_lock);
-				STP_PSM_PR_DBG("host awake +wake_lock(%d)#\n",
-						 osal_wake_lock_count(&stp_psm->wake_lock));
-
-				STP_PSM_PR_DBG("mt_combo_plt_exit_deep_idle++\n");
-				if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC)
-					mt_combo_plt_exit_deep_idle(COMBO_IF_BTIF);
-				else {
-					switch (wmt_plat_get_comm_if_type()) {
-					case STP_UART_IF_TX:
-						mt_combo_plt_exit_deep_idle(COMBO_IF_UART);
-						break;
-					case STP_SDIO_IF_TX:
-						mt_combo_plt_exit_deep_idle(COMBO_IF_MSDC);
-						break;
-					default:
-						break;
-					}
-				}
-				STP_PSM_PR_DBG("mt_combo_plt_exit_deep_idle--\n");
-
-				ret = stp_psm->wmt_notify(HOST_AWAKE);
-				if (!ret)
-					_stp_psm_wait_wmt_event_wq(stp_psm);
-				else
-					STP_PSM_PR_ERR("stp_psm->wmt_notify return fail\n");
-			} else {
-				STP_PSM_PR_ERR("stp_psm->wmt_notify = NULL\n");
-				ret = STP_PSM_OPERATION_FAIL;
-			}
-		} else if (action == SLEEP) {
-			STP_PSM_PR_INFO("In INACT state, dont do SLEEP again\n");
-		} else {
-			STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-					g_psm_action[action],
-					stp_psm->work_state, stp_psm->flag.data);
-			_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-			ret = STP_PSM_OPERATION_FAIL;
-		}
-
-		break;
-
-	default:
-
-		/*invalid */
-		STP_PSM_PR_ERR("Action = %s, state = %d, flag = %ld, abnormal!\n",
-				g_psm_action[action],
-				stp_psm->work_state, stp_psm->flag.data);
-		_stp_psm_dbg_out_printk(g_stp_psm_dbg);
-		ret = STP_PSM_OPERATION_FAIL;
-
-		break;
 	}
+	STP_PSM_PR_DBG("mt_combo_plt_enter_deep_idle(%d)--\n", ret);
+	return ret;
+}
+
+static inline INT32 _stp_psm_exit_deep_idle(VOID)
+{
+	INT32 ret = STP_PSM_OPERATION_SUCCESS;
+
+	STP_PSM_PR_DBG("mt_combo_plt_exit_deep_idle++\n");
+	if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC) {
+		ret = mt_combo_plt_exit_deep_idle(COMBO_IF_BTIF);
+	} else {
+		switch (wmt_plat_get_comm_if_type()) {
+		case STP_UART_IF_TX:
+			ret = mt_combo_plt_exit_deep_idle(COMBO_IF_UART);
+			break;
+		case STP_SDIO_IF_TX:
+			ret = mt_combo_plt_exit_deep_idle(COMBO_IF_MSDC);
+			break;
+		default:
+			break;
+		}
+	}
+	STP_PSM_PR_DBG("mt_combo_plt_exit_deep_idle(%d)--\n", ret);
+	return ret;
+}
+
+static inline VOID _stp_psm_rollback_wake(MTKSTP_PSM_T *stp_psm, const MTKSTP_PSM_ACTION_T action,
+					  INT32 reason, INT32 release_wake_lock)
+{
+	STP_PSM_PR_ERR("rollback %s to INACT, reason(%d), release_wake_lock(%d)\n",
+		       g_psm_action[action], reason, release_wake_lock);
+	osal_lock_unsleepable_lock(&stp_psm->wq_spinlock);
+	stp_psm->last_active_opId = STP_OPID_PSM_INALID;
+	osal_unlock_unsleepable_lock(&stp_psm->wq_spinlock);
+	_stp_psm_set_state(stp_psm, INACT);
+	if (release_wake_lock)
+		osal_wake_unlock(&stp_psm->wake_lock);
+}
+
+static inline INT32 _stp_psm_wait_wmt_event_wq(MTKSTP_PSM_T *psm, ULONG id)
+{
+	MTKSTP_PSM_ACTION_T reply;
+	INT32 ret;
+
+	/* Reset must be able to cancel a request without waiting for wmtd. */
+	mutex_unlock(&psm_transition_lock);
+	ret = osal_wait_for_event_timeout(&psm->wait_wmt_q, _stp_psm_wait_wmt_event, psm);
+	mutex_lock(&psm_transition_lock);
+	if (id != stp_psm_request_id())
+		return -ECANCELED;
+	reply = _stp_psm_end_request(psm);
+	if (ret <= 0 || mtk_wcn_stp_get_wmt_trg_assert() || mtk_wcn_stp_coredump_start_get() ||
+	    reply == STP_PSM_MAX_ACTION) {
+		ret = ret < 0 ? ret : (ret ? -EIO : -ETIMEDOUT);
+		_stp_psm_rollback_wake(psm, ROLL_BACK, ret, 0);
+		return ret;
+	}
+	if (reply == ROLL_BACK) {
+		if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC ||
+		    _stp_psm_get_state(psm) != ACT_INACT) {
+			_stp_psm_rollback_wake(psm, ROLL_BACK, -EIO, 0);
+			return -EIO;
+		}
+		_stp_psm_release_data(psm);
+		osal_clear_bit(STP_PSM_BLOCK_DATA_EN, &psm->flag);
+		return _stp_psm_set_state(psm, ACT);
+	}
+	if (reply == SLEEP) {
+		_stp_psm_set_state(psm, INACT);
+		ret = _stp_psm_enter_deep_idle();
+		if (!ret)
+			osal_wake_unlock(&psm->wake_lock);
+		return ret;
+	}
+	_stp_psm_release_data(psm);
+	osal_clear_bit(STP_PSM_BLOCK_DATA_EN, &psm->flag);
+	_stp_psm_set_state(psm, ACT);
+	if (stp_psm_is_quick_ps_support())
+		stp_psm_notify_wmt_sleep(psm);
+	else
+		_stp_psm_start_monitor(psm);
+	return 0;
+}
+
+static inline INT32 _stp_psm_notify_stp(MTKSTP_PSM_T *psm,
+					const MTKSTP_PSM_ACTION_T action, ULONG id)
+{
+	INT32 ret = -ECANCELED;
+
+	if (action == EIRQ) {
+		_stp_psm_notify_wmt_host_awake_wq(psm);
+		return STP_PSM_OPERATION_FAIL;
+	}
+	osal_lock_unsleepable_lock(&psm->wq_spinlock);
+	if (id && id == psm_pending && psm_reply == STP_PSM_MAX_ACTION &&
+	    (action == psm_expected || action == ROLL_BACK)) {
+		WRITE_ONCE(psm_reply, action);
+		ret = 0;
+	}
+	osal_unlock_unsleepable_lock(&psm->wq_spinlock);
+	if (!ret)
+		osal_trigger_event(&psm->wait_wmt_q);
+	return ret;
+}
+
+static inline INT32 _stp_psm_notify_wmt(MTKSTP_PSM_T *psm, const MTKSTP_PSM_ACTION_T action)
+{
+	bool held, check_reset = false;
+	ULONG id;
+	INT32 ret = 0;
+
+	if (!psm || !psm->wmt_notify || (action != SLEEP && action != WAKEUP && action != HOST_AWAKE))
+		return STP_PSM_OPERATION_FAIL;
+	if (action == SLEEP) {
+		ret = osal_lock_sleepable_lock(&psm->user_lock);
+		if (ret)
+			return ret;
+	}
+	mutex_lock(&psm_transition_lock);
+	if (action == SLEEP) {
+		if (_stp_psm_get_state(psm) != ACT ||
+		    osal_test_bit(STP_PSM_WMT_EVENT_DISABLE_MONITOR, &psm->flag)) {
+			osal_unlock_sleepable_lock(&psm->user_lock);
+			ret = _stp_psm_get_state(psm) == INACT ? 0 : STP_PSM_OPERATION_FAIL;
+			goto out;
+		}
+		_stp_psm_set_state(psm, ACT_INACT);
+		osal_unlock_sleepable_lock(&psm->user_lock);
+		_stp_psm_release_data(psm);
+	} else if (_stp_psm_get_state(psm) == ACT) {
+		_stp_psm_release_data(psm);
+		goto out;
+	} else if (_stp_psm_get_state(psm) == INACT) {
+		held = osal_wake_lock_count(&psm->wake_lock) != 0;
+		_stp_psm_set_state(psm, INACT_ACT);
+		if (!held)
+			osal_wake_lock(&psm->wake_lock);
+		ret = _stp_psm_exit_deep_idle();
+		if (ret) {
+			_stp_psm_rollback_wake(psm, action, ret, !held);
+			goto out;
+		}
+	} else {
+		ret = STP_PSM_OPERATION_FAIL;
+		goto out;
+	}
+
+	osal_lock_unsleepable_lock(&psm->wq_spinlock);
+	if (!++psm_sequence)
+		++psm_sequence;
+	id = psm_sequence;
+	psm_expected = action;
+	WRITE_ONCE(psm_reply, STP_PSM_MAX_ACTION);
+	WRITE_ONCE(psm_pending, id);
+	osal_unlock_unsleepable_lock(&psm->wq_spinlock);
+	ret = psm->wmt_notify(action);
+	if (!ret) {
+		ret = _stp_psm_wait_wmt_event_wq(psm, id);
+		check_reset = !ret && action == SLEEP && !osal_wake_lock_count(&psm->wake_lock);
+	} else {
+		_stp_psm_end_request(psm);
+		if (action == SLEEP && wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC) {
+			osal_lock_unsleepable_lock(&psm->wq_spinlock);
+			psm->last_active_opId = STP_OPID_PSM_INALID;
+			osal_unlock_unsleepable_lock(&psm->wq_spinlock);
+			_stp_psm_release_data(psm);
+			osal_clear_bit(STP_PSM_BLOCK_DATA_EN, &psm->flag);
+			_stp_psm_set_state(psm, ACT);
+			_stp_psm_start_monitor(psm);
+		} else {
+			_stp_psm_rollback_wake(psm, action, ret, 0);
+		}
+	}
+out:
+	mutex_unlock(&psm_transition_lock);
+	if (check_reset && psm->update_wmt_fw_patch_chip_rst)
+		psm->update_wmt_fw_patch_chip_rst();
 	return ret;
 }
 
@@ -1322,7 +1142,7 @@ static inline INT32 _stp_psm_deinit_monitor(MTKSTP_PSM_T *stp_psm)
 	if (!stp_psm)
 		return STP_PSM_OPERATION_FAIL;
 	STP_PSM_PR_INFO("deinit monitor\n");
-	osal_timer_stop_sync(&stp_psm->psm_timer);
+	timer_shutdown_sync(&stp_psm->psm_timer.timer);
 	return 0;
 }
 static inline INT32 _stp_psm_is_to_block_traffic(MTKSTP_PSM_T *stp_psm)
@@ -1389,22 +1209,11 @@ static inline INT32 _stp_psm_do_wakeup(MTKSTP_PSM_T *stp_psm)
 {
 	INT32 ret = 0;
 	INT32 retry = 10;
-	P_OSAL_OP_Q pOpQ;
-	P_OSAL_OP pOp;
 
 	STP_PSM_PR_LOUD("*** Do Force Wakeup!***\n\r");
 	/* <1>If timer is active, we will stop it. */
 	_stp_psm_stop_monitor(stp_psm);
-	osal_lock_unsleepable_lock(&(stp_psm->wq_spinlock));
-	pOpQ = &stp_psm->rFreeOpQ;
-	while (!RB_EMPTY(&stp_psm->rActiveOpQ)) {
-		RB_GET(&stp_psm->rActiveOpQ, pOp);
-		if (pOp != NULL && !RB_FULL(pOpQ))
-			RB_PUT(pOpQ, pOp);
-		else
-			STP_PSM_PR_ERR("clear up active queue fail, freeQ full\n");
-	}
-	osal_unlock_unsleepable_lock(&(stp_psm->wq_spinlock));
+	_stp_psm_cancel_active(stp_psm);
 	/* <5>We issue wakeup request into op queue. and wait for active. */
 	do {
 		ret = _stp_psm_notify_wmt_wakeup_wq(stp_psm);
@@ -1662,10 +1471,10 @@ INT32 stp_psm_do_wakeup(MTKSTP_PSM_T *stp_psm)
 	return _stp_psm_do_wakeup(stp_psm);
 }
 
-INT32 stp_psm_notify_stp(MTKSTP_PSM_T *stp_psm, const MTKSTP_PSM_ACTION_T action)
+INT32 stp_psm_notify_stp(MTKSTP_PSM_T *stp_psm, const MTKSTP_PSM_ACTION_T action, ULONG id)
 {
 
-	return _stp_psm_notify_stp(stp_psm, action);
+	return _stp_psm_notify_stp(stp_psm, action, id);
 }
 
 INT32 stp_psm_notify_wmt_wakeup(MTKSTP_PSM_T *stp_psm)
@@ -1941,11 +1750,45 @@ VOID stp_psm_print_op_history(VOID)
 	osal_op_history_print(&stp_psm->op_history, "_stp_psm_proc");
 }
 
+static VOID _stp_psm_release_op_history(struct osal_op_history *history)
+{
+	struct osal_op_history_entry *queue = history->queue;
+
+	if (!queue)
+		return;
+
+	history->queue = NULL;
+	flush_work(&history->dump_work);
+	if (history->dump_ring_buffer.base) {
+		osal_free(history->dump_ring_buffer.base);
+		history->dump_ring_buffer.base = NULL;
+	}
+	osal_free(queue);
+}
+
+static VOID _stp_psm_release_debug(VOID)
+{
+	if (g_stp_psm_dbg) {
+		osal_unsleepable_lock_deinit(&g_stp_psm_dbg->lock);
+		osal_free(g_stp_psm_dbg);
+		g_stp_psm_dbg = NULL;
+	}
+
+	if (g_stp_psm_opid_dbg) {
+		osal_unsleepable_lock_deinit(&g_stp_psm_opid_dbg->lock);
+		osal_free(g_stp_psm_opid_dbg);
+		g_stp_psm_opid_dbg = NULL;
+	}
+}
+
 MTKSTP_PSM_T *stp_psm_init(VOID)
 {
 	INT32 err = 0;
 	INT32 i = 0;
 	INT32 ret = -1;
+	INT32 thread_created = 0;
+	INT32 timer_created = 0;
+	INT32 debug_created = 0;
 
 	STP_PSM_PR_DBG("psm init\n");
 
@@ -1961,7 +1804,7 @@ MTKSTP_PSM_T *stp_psm_init(VOID)
 	ret = osal_fifo_init(&stp_psm->hold_fifo, NULL, STP_PSM_FIFO_SIZE);
 	if (ret < 0) {
 		STP_PSM_PR_ERR("FIFO INIT FAILS\n");
-		goto ERR_EXIT4;
+		return NULL;
 	}
 
 	osal_fifo_reset(&stp_psm->hold_fifo);
@@ -1975,7 +1818,9 @@ MTKSTP_PSM_T *stp_psm_init(VOID)
 
 	osal_memcpy(stp_psm->wake_lock.name, "MT662x", 6);
 	stp_psm->wake_lock.init_flag = 0;
-	osal_wake_lock_init(&stp_psm->wake_lock);
+	ret = osal_wake_lock_init(&stp_psm->wake_lock);
+	if (ret)
+		goto err_fifo;
 	osal_event_init(&stp_psm->STPd_event);
 	RB_INIT(&stp_psm->rFreeOpQ, STP_OP_BUF_SIZE);
 	RB_INIT(&stp_psm->rActiveOpQ, STP_OP_BUF_SIZE);
@@ -1995,8 +1840,9 @@ MTKSTP_PSM_T *stp_psm_init(VOID)
 	ret = osal_thread_create(&stp_psm->PSMd);
 	if (ret < 0) {
 		STP_PSM_PR_ERR("osal_thread_create fail...\n");
-		goto ERR_EXIT5;
+		goto ERR_EXIT_RELEASE;
 	}
+	thread_created = 1;
 	/* init_waitqueue_head(&stp_psm->wait_wmt_q); */
 	stp_psm->wait_wmt_q.timeoutValue = STP_PSM_WAIT_EVENT_TIMEOUT;
 	osal_event_init(&stp_psm->wait_wmt_q);
@@ -2004,68 +1850,84 @@ MTKSTP_PSM_T *stp_psm_init(VOID)
 	err = _stp_psm_init_monitor(stp_psm);
 	if (err) {
 		STP_PSM_PR_ERR("__stp_psm_init ERROR\n");
-		goto ERR_EXIT6;
+		goto ERR_EXIT_RELEASE;
 	}
+	timer_created = 1;
 	/* Start STPd thread */
 	ret = osal_thread_run(&stp_psm->PSMd);
 	if (ret < 0) {
 		STP_PSM_PR_ERR("osal_thread_run FAILS\n");
-		goto ERR_EXIT6;
+		goto ERR_EXIT_RELEASE;
 	}
 
 	g_stp_psm_dbg = (STP_PSM_RECORD_T *) osal_malloc(osal_sizeof(STP_PSM_RECORD_T));
 	if (!g_stp_psm_dbg) {
 		STP_PSM_PR_ERR("stp psm dbg allocate memory fail!\n");
-		return NULL;
+		goto ERR_EXIT_RELEASE;
 	}
+	debug_created = 1;
 	osal_memset(g_stp_psm_dbg, 0, osal_sizeof(STP_PSM_RECORD_T));
 	osal_unsleepable_lock_init(&g_stp_psm_dbg->lock);
 
 	g_stp_psm_opid_dbg = (STP_PSM_OPID_RECORD *) osal_malloc(osal_sizeof(STP_PSM_OPID_RECORD));
 	if (!g_stp_psm_opid_dbg) {
 		STP_PSM_PR_ERR("stp psm dbg allocate memory fail!\n");
-		return NULL;
+		goto ERR_EXIT_RELEASE;
 	}
 	osal_memset(g_stp_psm_opid_dbg, 0, osal_sizeof(STP_PSM_OPID_RECORD));
 	osal_unsleepable_lock_init(&g_stp_psm_opid_dbg->lock);
 
 	return stp_psm;
 
-ERR_EXIT6:
-
-	ret = osal_thread_destroy(&stp_psm->PSMd);
-	if (ret < 0) {
-		STP_PSM_PR_ERR("osal_thread_destroy FAILS\n");
-		goto ERR_EXIT5;
+ERR_EXIT_RELEASE:
+	if (timer_created)
+		_stp_psm_deinit_monitor(stp_psm);
+	if (thread_created) {
+		ret = osal_thread_destroy(&stp_psm->PSMd);
+		if (ret < 0)
+			STP_PSM_PR_ERR("osal_thread_destroy FAILS\n");
 	}
-ERR_EXIT5:
+	_stp_psm_release_op_history(&stp_psm->op_history);
+	if (debug_created)
+		_stp_psm_release_debug();
+	osal_wake_lock_deinit(&stp_psm->wake_lock);
+err_fifo:
 	osal_fifo_deinit(&stp_psm->hold_fifo);
-ERR_EXIT4:
+	osal_sleepable_lock_deinit(&stp_psm->user_lock);
+	osal_sleepable_lock_deinit(&stp_psm->hold_fifo_spinlock_global);
+	osal_unsleepable_lock_deinit(&stp_psm->wq_spinlock);
+	osal_sleepable_lock_deinit(&stp_psm->stp_psm_lock);
 
 	return NULL;
 }
 
+VOID stp_psm_quiesce(MTKSTP_PSM_T *psm)
+{
+	INT32 ret;
+
+	if (!psm || !psm->PSMd.pThread)
+		return;
+
+	STP_PSM_PR_INFO("psm quiesce\n");
+	ret = _stp_psm_deinit_monitor(psm);
+	if (ret < 0)
+		STP_PSM_PR_ERR("_stp_psm_deinit_monitor ERROR\n");
+
+	ret = osal_thread_destroy(&psm->PSMd);
+	if (ret < 0)
+		STP_PSM_PR_ERR("osal_thread_destroy FAILS\n");
+}
+
 INT32 stp_psm_deinit(MTKSTP_PSM_T *stp_psm)
 {
-	INT32 ret = -1;
-
 	STP_PSM_PR_INFO("psm deinit\n");
-	if (g_stp_psm_dbg) {
-		osal_unsleepable_lock_deinit(&g_stp_psm_dbg->lock);
-		osal_free(g_stp_psm_dbg);
-		g_stp_psm_dbg = NULL;
-	}
-
 	if (!stp_psm)
 		return STP_PSM_OPERATION_FAIL;
 
-	ret = osal_thread_destroy(&stp_psm->PSMd);
-	if (ret < 0)
-		STP_PSM_PR_ERR("osal_thread_destroy FAILS\n");
+	stp_psm_quiesce(stp_psm);
 
-	ret = _stp_psm_deinit_monitor(stp_psm);
-	if (ret < 0)
-		STP_PSM_PR_ERR("_stp_psm_deinit_monitor ERROR\n");
+	_stp_psm_release_op_history(&stp_psm->op_history);
+	_stp_psm_release_debug();
 
 	osal_wake_lock_deinit(&stp_psm->wake_lock);
 	osal_fifo_deinit(&stp_psm->hold_fifo);

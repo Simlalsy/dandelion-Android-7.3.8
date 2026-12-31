@@ -17,6 +17,9 @@
 #define BTIF_USER_ID "btif_driver"
 
 static spinlock_t g_clk_cg_spinlock;	/*BTIF clock's spinlock */
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+static atomic_t s_clk_ref = ATOMIC_INIT(0);
+#endif
 
 /*----------------BTIF Module Clock and Power Control Defination--------------*/
 
@@ -60,19 +63,6 @@ static int btif_rx_irq_handler(struct _MTK_BTIF_INFO_STR_ *p_btif_info,
 			       unsigned char *p_buf,
 			       const unsigned int max_len);
 static int btif_tx_irq_handler(struct _MTK_BTIF_INFO_STR_ *p_btif);
-
-/*****************************************************************************
- * FUNCTION
- *  hal_btif_rx_ier_ctrl
- * DESCRIPTION
- *  BTIF Rx interrupt enable/disable
- * PARAMETERS
- *  p_base   [IN]        BTIF module's base address
- *  enable   [IN]        control if rx interrupt enabled or not
- * RETURNS
- *  0 means success, negative means fail
- *****************************************************************************/
-static int hal_btif_rx_ier_ctrl(struct _MTK_BTIF_INFO_STR_ *p_btif, bool en);
 
 /*****************************************************************************
  * FUNCTION
@@ -157,7 +147,8 @@ static int _btif_tx_fifo_init(struct _MTK_BTIF_INFO_STR_ *p_btif_info)
 				    BTIF_HAL_TX_FIFO_SIZE, GFP_ATOMIC);
 		if (i_ret != 0) {
 			BTIF_ERR_FUNC("kfifo_alloc failed, errno(%d)\n", i_ret);
-			i_ret = -ENOMEM;
+			kfree(p_btif_info->p_tx_fifo);
+			p_btif_info->p_tx_fifo = NULL;
 			goto ret;
 		}
 		i_ret = 0;
@@ -254,10 +245,8 @@ struct _MTK_BTIF_INFO_STR_ *hal_btif_info_get(void)
 	int i_ret = 0;
 /*tx fifo and fifo lock init*/
 	i_ret = _btif_tx_fifo_init(&mtk_btif_info);
-	if (i_ret == 0)
-		BTIF_INFO_FUNC("_btif_tx_fifo_init succeed\n");
-	else
-		BTIF_ERR_FUNC("_btif_tx_fifo_init failed, i_ret:%d\n", i_ret);
+	if (i_ret)
+		return ERR_PTR(i_ret);
 
 #endif
 
@@ -306,6 +295,7 @@ int hal_btif_clk_get_and_prepare(struct platform_device *pdev)
 		i_ret = clk_prepare(clk_btif_apdma);
 		if (i_ret != 0) {
 			BTIF_ERR_FUNC("clk_prepare failed! ret:%d\n", i_ret);
+			clk_unprepare(clk_btif);
 			return i_ret;
 		}
 		return i_ret;
@@ -346,9 +336,7 @@ int hal_btif_clk_ctrl(struct _MTK_BTIF_INFO_STR_ *p_btif,
 	int i_ret = 0;
 	unsigned long irq_flag = 0;
 
-#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
-	static atomic_t s_clk_ref = ATOMIC_INIT(0);
-#else
+#if !MTK_BTIF_ENABLE_CLK_REF_COUNTER
 	static enum _ENUM_CLOCK_CTRL_ status = CLK_OUT_DISABLE;
 #endif
 
@@ -367,6 +355,7 @@ int hal_btif_clk_ctrl(struct _MTK_BTIF_INFO_STR_ *p_btif,
 			i_ret = clk_enable(clk_btif);
 #endif /* defined(CONFIG_MTK_CLKMGR) */
 			if (i_ret) {
+				atomic_dec(&s_clk_ref);
 				BTIF_WARN_FUNC
 					("enable_clock failed, ret:%d", i_ret);
 			}
@@ -845,8 +834,8 @@ static int btif_rx_irq_handler(struct _MTK_BTIF_INFO_STR_ *p_btif_info,
 		if (rx_len == local_buf_len) {
 			if (rx_cb)
 				(*rx_cb) (p_btif_info, rx_buf, rx_len);
-			rx_len = 0;
 			total_len += rx_len;
+			rx_len = 0;
 		}
 		iir = BTIF_READ32(BTIF_IIR(base));
 	}
@@ -1220,10 +1209,20 @@ bool hal_btif_is_tx_complete(struct _MTK_BTIF_INFO_STR_ *p_btif)
  * 2. if DR is set or not
  * 3. Tx IRQ is disabled or not
  */
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+	spin_lock_irqsave(&(g_clk_cg_spinlock), flags);
+	if (atomic_read(&s_clk_ref) <= 0) {
+		spin_unlock_irqrestore(&(g_clk_cg_spinlock), flags);
+		return false;
+	}
+#endif
 	lsr = BTIF_READ32(BTIF_LSR(base));
 	tx_empty = lsr & BTIF_LSR_TEMT_BIT;
 	rx_dr = lsr & BTIF_LSR_DR_BIT;
 	tx_irq_disable = BTIF_READ32(BTIF_IER(base)) & BTIF_IER_TXEEN;
+#if MTK_BTIF_ENABLE_CLK_REF_COUNTER
+	spin_unlock_irqrestore(&(g_clk_cg_spinlock), flags);
+#endif
 
 	b_ret =
 	    (tx_empty && (tx_irq_disable == 0) && (rx_dr == 0)) ? true : false;

@@ -323,6 +323,7 @@ extern INT32 mtk_wcn_stp_init(const mtkstp_callback * const cb_func);
 * RETURNS
 *  INT32    0 = success, others = failure
 *****************************************************************************/
+extern VOID mtk_wcn_stp_quiesce(VOID);
 extern INT32 mtk_wcn_stp_deinit(VOID);
 
 /*****************************************************************************
@@ -570,7 +571,7 @@ extern VOID mtk_wcn_stp_set_auto_rst(MTK_WCN_BOOL auto_rst);
 * RETURNS
 *  0: Sccuess  Negative value: Fail
 *****************************************************************************/
-extern INT32 mtk_wcn_stp_psm_notify_stp(const MTKSTP_PSM_ACTION_T action);
+extern INT32 mtk_wcn_stp_psm_notify_stp(const MTKSTP_PSM_ACTION_T action, ULONG id);
 
 extern INT32 mtk_wcn_stp_set_psm_state(MTKSTP_PSM_STATE_T state);
 

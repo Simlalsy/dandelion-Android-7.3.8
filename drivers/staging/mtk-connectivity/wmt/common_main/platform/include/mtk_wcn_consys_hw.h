@@ -259,6 +259,8 @@ typedef INT32(*IC_BT_WIFI_SHARE_V33_SPIN_LOCK_INIT) (VOID);
 typedef INT32(*CONSYS_IC_CLK_GET_FROM_DTS) (struct platform_device *pdev);
 typedef INT32(*CONSYS_IC_PMIC_GET_FROM_DTS) (struct platform_device *pdev);
 typedef INT32(*CONSYS_IC_PMIC_REGISTER_DEVICE) (VOID);
+typedef VOID(*CONSYS_IC_PMIC_UNREGISTER_DEVICE) (VOID);
+typedef VOID(*CONSYS_IC_RELEASE_DTS_RESOURCES) (VOID);
 typedef INT32(*CONSYS_IC_CLOCK_REGISTER_DEVICE) (VOID);
 typedef PVOID(*CONSYS_IC_CLOCK_GET_REGMAP) (VOID);
 typedef INT32(*CONSYS_IC_READ_IRQ_INFO_FROM_DTS) (struct platform_device *pdev, PINT32 irq_num, PUINT32 irq_flag);
@@ -456,6 +458,8 @@ typedef struct _WMT_CONSYS_IC_OPS_ {
 
 	CONSYS_IC_GET_DEBUG_REG_ARY_SIZE consys_ic_get_debug_reg_ary_size;
 	CONSYS_IC_GET_DEBUG_REG_ARY consys_ic_get_debug_reg_ary;
+	CONSYS_IC_PMIC_UNREGISTER_DEVICE consys_ic_pmic_unregister_device;
+	CONSYS_IC_RELEASE_DTS_RESOURCES consys_ic_release_dts_resources;
 } WMT_CONSYS_IC_OPS, *P_WMT_CONSYS_IC_OPS;
 /*******************************************************************************
 *                            P U B L I C   D A T A
@@ -490,6 +494,7 @@ extern struct regmap *g_regmap;
 ********************************************************************************
 */
 INT32 mtk_wcn_consys_hw_init(VOID);
+VOID mtk_wcn_consys_hw_quiesce(VOID);
 INT32 mtk_wcn_consys_hw_deinit(VOID);
 INT32 mtk_wcn_consys_hw_pwr_off(UINT32 co_clock_type);
 INT32 mtk_wcn_consys_hw_pwr_on(UINT32 co_clock_type);

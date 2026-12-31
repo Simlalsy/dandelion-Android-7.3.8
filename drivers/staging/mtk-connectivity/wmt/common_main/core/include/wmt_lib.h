@@ -265,6 +265,11 @@ typedef struct _DEV_WMT_ {
 	OSAL_OP arQue[WMT_OP_BUF_SIZE];	/* real op instances */
 	P_OSAL_OP pCurOP;	/* current op */
 	P_OSAL_OP pWorkerOP;	/* current op on worker thread */
+	spinlock_t op_lock;		/* protects pCurOP snapshots */
+	spinlock_t worker_state_lock;	/* protects pWorkerOP and worker timer generations */
+	UINT32 worker_timer_gen;	/* generation of the worker timer arm */
+	UINT32 worker_op_gen;		/* generation of the op pWorkerOP refers to */
+	UINT32 worker_timeout_gen;	/* generation reported by the fired worker timer */
 
 	/* cmd str buffer */
 	UINT8 cCmd[NAME_MAX + 1];

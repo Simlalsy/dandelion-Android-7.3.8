@@ -1,0 +1,978 @@
+diff --git a/include/libcamera/base/utils.h b/include/libcamera/base/utils.h
+index 9835fd7..ee9b679 100644
+--- a/include/libcamera/base/utils.h
++++ b/include/libcamera/base/utils.h
+@@ -364,6 +364,22 @@ public:
+ 	}
+ };
+ 
++/* Android 13 libc++ (LLVM 14) cannot divide Duration-derived types via std::chrono. */
++inline double operator/(const Duration &a, const Duration &b)
++{
++	return a.count() / b.count();
++}
++
++inline double operator/(const Duration &a, const std::chrono::duration<double, std::nano> &b)
++{
++	return a.count() / b.count();
++}
++
++inline double operator/(const std::chrono::duration<double, std::nano> &a, const Duration &b)
++{
++	return a.count() / b.count();
++}
++
+ template<typename T>
+ decltype(auto) abs_diff(const T &a, const T &b)
+ {
+diff --git a/src/android/camera3_hal.cpp b/src/android/camera3_hal.cpp
+index 0d3a0ad..0b81afa 100644
+--- a/src/android/camera3_hal.cpp
++++ b/src/android/camera3_hal.cpp
+@@ -6,7 +6,10 @@
+  */
+ 
+ #include <errno.h>
++#include <fcntl.h>
+ #include <signal.h>
++#include <string.h>
++#include <unistd.h>
+ 
+ #include <hardware/camera_common.h>
+ 
+@@ -33,8 +36,11 @@ static int hal_get_camera_info(int id, struct camera_info *info)
+ 	return CameraHalManager::instance()->getCameraInfo(id, info);
+ }
+ 
++static const camera_module_callbacks_t *gModuleCallbacks = nullptr;
++
+ static int hal_set_callbacks(const camera_module_callbacks_t *callbacks)
+ {
++	gModuleCallbacks = callbacks;
+ 	CameraHalManager::instance()->setCallbacks(callbacks);
+ 
+ 	return 0;
+@@ -48,10 +54,32 @@ static int hal_open_legacy([[maybe_unused]] const struct hw_module_t *module,
+ 	return -ENOSYS;
+ }
+ 
+-static int hal_set_torch_mode([[maybe_unused]] const char *camera_id,
+-			      [[maybe_unused]] bool enabled)
++static int hal_set_torch_mode(const char *camera_id, bool enabled)
+ {
+-	return -ENOSYS;
++	if (!camera_id || strcmp(camera_id, "0") != 0)
++		return -EINVAL;
++
++	const char *path = "/sys/class/leds/sy7803:torch/brightness";
++	int fd = open(path, O_WRONLY | O_CLOEXEC);
++	int savedErr = 0;
++	if (fd < 0) {
++		savedErr = errno;
++	} else {
++		const char *val = enabled ? "1" : "0";
++		if (write(fd, val, 1) != 1)
++			savedErr = errno ? errno : EIO;
++		close(fd);
++	}
++
++	if (gModuleCallbacks && gModuleCallbacks->torch_mode_status_change) {
++		gModuleCallbacks->torch_mode_status_change(
++			gModuleCallbacks, camera_id,
++			savedErr ? TORCH_MODE_STATUS_NOT_AVAILABLE
++				 : (enabled ? TORCH_MODE_STATUS_AVAILABLE_ON
++					    : TORCH_MODE_STATUS_AVAILABLE_OFF));
++	}
++
++	return savedErr ? -savedErr : 0;
+ }
+ 
+ /*
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 14ceb3b..ec346ff 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -13,6 +13,7 @@
+ #include <map>
+ #include <stdint.h>
+ #include <type_traits>
++#include <unistd.h>
+ 
+ #include <hardware/camera3.h>
+ 
+@@ -1127,7 +1128,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	}
+ 
+ 	int32_t sensitivityRange[] = {
+-		32, 2400,
++		100, 3200, /* Stock HYNIX_HI1337_I SENSITIVITY_RANGE */
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
+ 				  sensitivityRange);
+@@ -1273,7 +1274,9 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		    ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
+ 
+ 	/* Flash static metadata. */
+-	char flashAvailable = ANDROID_FLASH_INFO_AVAILABLE_FALSE;
++	char flashAvailable = access("/sys/class/leds/sy7803:torch/brightness", F_OK) == 0
++		? ANDROID_FLASH_INFO_AVAILABLE_TRUE
++		: ANDROID_FLASH_INFO_AVAILABLE_FALSE;
+ 	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE,
+ 				  flashAvailable);
+ 
+@@ -1311,13 +1314,16 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+ 				  opticalStabilizations);
+ 
+-	float hypeFocalDistance = 0;
++	float hypeFocalDistance = 0.3333f; /* Stock HYNIX_HI1337_I 0.3333 D */
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
+ 				  hypeFocalDistance);
+ 
+-	float minFocusDistance = 0;
++	float minFocusDistance = 14.2857f; /* Stock HYNIX_HI1337_I 7 cm macro = 14.2857 D */
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
+ 				  minFocusDistance);
++	uint8_t focusDistCal = ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE;
++	staticMetadata_->addEntry(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
++				  focusDistCal);
+ 
+ 	/* Noise reduction modes. */
+ 	{
+@@ -1623,6 +1629,9 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	uint8_t afMode = ANDROID_CONTROL_AF_MODE_OFF;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
+ 
++	float lensFocusDistance = 0.0f;
++	requestTemplate->addEntry(ANDROID_LENS_FOCUS_DISTANCE, lensFocusDistance);
++
+ 	uint8_t afTrigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AF_TRIGGER, afTrigger);
+ 
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index c8aaaac..5d3409b 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -607,6 +607,13 @@ void CameraDevice::stop()
+ 
+ 	camera_->stop();
+ 
++	/*
++	 * Stop and join all post-processing workers before releasing descriptors
++	 * and streams that their threads may still be accessing.
++	 */
++	for (auto &stream : streams_)
++		stream.stopWorker();
++
+ 	{
+ 		MutexLocker descriptorsLock(descriptorsMutex_);
+ 		descriptors_ = {};
+@@ -1014,7 +1021,8 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
+ 
+ 	std::vector<FrameBuffer::Plane> planes(buf.numPlanes());
+ 	for (size_t i = 0; i < buf.numPlanes(); ++i) {
+-		SharedFD fd{ buf.fd(i) };
++		int rawFd = buf.fd(i);
++		SharedFD fd{ rawFd };
+ 		if (!fd.isValid()) {
+ 			LOG(HAL, Fatal) << "No valid fd";
+ 			return nullptr;
+@@ -1073,6 +1081,28 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 		controls.set(controls::draft::FaceDetectMode, data[0]);
+ 	}
+ 
++	{
++		float focusDioptre = -1.0f;
++		bool haveFocusDist = settings.getEntry(ANDROID_LENS_FOCUS_DISTANCE, &entry);
++		if (haveFocusDist)
++			focusDioptre = entry.data.f[0];
++		camera_metadata_ro_entry_t afModeEntry;
++		uint8_t afModeVal = ANDROID_CONTROL_AF_MODE_OFF;
++		if (settings.getEntry(ANDROID_CONTROL_AF_MODE, &afModeEntry))
++			afModeVal = afModeEntry.data.u8[0];
++		/* Android Camera2 manual focus uses CONTROL_AF_MODE_OFF with
++		 * LENS_FOCUS_DISTANCE in dioptres (0 = infinity). */
++		if (haveFocusDist && afModeVal == ANDROID_CONTROL_AF_MODE_OFF &&
++		    std::isfinite(focusDioptre)) {
++			constexpr float maxDioptre = 14.2857f;
++			if (focusDioptre < 0.0f)
++				focusDioptre = 0.0f;
++			if (focusDioptre > maxDioptre)
++				focusDioptre = maxDioptre;
++			controls.set(controls::LensPosition, focusDioptre);
++		}
++	}
++
+ 	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
+ 		const int32_t data = *entry.data.i32;
+ 		int32_t testPatternMode = controls::draft::TestPatternModeOff;
+@@ -1751,7 +1781,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
+ 
+-	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
++	const auto &aeState = metadata.get(controls::AeState);
++	if (aeState)
++		value = static_cast<uint8_t>(*aeState);
++	else
++		value = ANDROID_CONTROL_AE_STATE_CONVERGED;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
+ 
+ 	value = ANDROID_CONTROL_AF_MODE_OFF;
+@@ -1799,6 +1833,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	float focal_length = capabilities_.focalLength();
+ 	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
+ 
++	if (settings.getEntry(ANDROID_LENS_FOCUS_DISTANCE, &entry))
++		resultMetadata->addEntry(ANDROID_LENS_FOCUS_DISTANCE, entry.data.f, 1);
++
+ 	value = ANDROID_LENS_STATE_STATIONARY;
+ 	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
+ 
+diff --git a/src/android/camera_stream.cpp b/src/android/camera_stream.cpp
+index 3890d90..36859d6 100644
+--- a/src/android/camera_stream.cpp
++++ b/src/android/camera_stream.cpp
+@@ -64,6 +64,12 @@ CameraStream::CameraStream(CameraStream &&other) = default;
+ 
+ CameraStream::~CameraStream()
+ {
++	/*
++	 * Join the post-processing worker before releasing the buffers and the
++	 * post-processor it may still be accessing.
++	 */
++	worker_.reset();
++
+ 	/*
+ 	 * Manually delete buffers and then the allocator to make sure buffers
+ 	 * are released while the allocator is still valid.
+@@ -183,16 +189,21 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ 	}
+ 
+ 	/* Mapped streams can be smaller than the source they're scaled from. */
+-	const StreamConfiguration &output = configuration();
+ 	const Size size(camera3Stream_->width, camera3Stream_->height);
++	const PixelFormat dstFormat =
++		(type_ == Type::Internal || type_ == Type::Mapped)
++		? cameraDevice_->capabilities()->toPixelFormat(camera3Stream_->format)
++		: configuration().pixelFormat;
+ 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
+-		*streamBuffer->camera3Buffer, output.pixelFormat, size,
++		*streamBuffer->camera3Buffer, dstFormat, size,
+ 		PROT_READ | PROT_WRITE);
+ 	if (!streamBuffer->dstBuffer->isValid()) {
+ 		LOG(HAL, Error) << "Failed to create destination buffer";
+ 		return -EINVAL;
+ 	}
+ 
++	if (!worker_)
++		return -EINVAL;
+ 	worker_->queueRequest(streamBuffer);
+ 
+ 	return 0;
+@@ -200,12 +211,17 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ 
+ void CameraStream::flush()
+ {
+-	if (!postProcessor_)
++	if (!postProcessor_ || !worker_)
+ 		return;
+ 
+ 	worker_->flush();
+ }
+ 
++void CameraStream::stopWorker()
++{
++	worker_.reset();
++}
++
+ FrameBuffer *CameraStream::getBuffer()
+ {
+ 	if (!allocator_)
+diff --git a/src/android/camera_stream.h b/src/android/camera_stream.h
+index 395552d..562f89e 100644
+--- a/src/android/camera_stream.h
++++ b/src/android/camera_stream.h
+@@ -131,6 +131,7 @@ public:
+ 	libcamera::FrameBuffer *getBuffer();
+ 	void putBuffer(libcamera::FrameBuffer *buffer);
+ 	void flush();
++	void stopWorker();
+ 
+ private:
+ 	class PostProcessorWorker : public libcamera::Thread
+diff --git a/src/android/mm/android_camera_buffer.cpp b/src/android/mm/android_camera_buffer.cpp
+index 1304ead..50c89aa 100644
+--- a/src/android/mm/android_camera_buffer.cpp
++++ b/src/android/mm/android_camera_buffer.cpp
+@@ -57,7 +57,10 @@ private:
+ 		unsigned int size;
+ 	};
+ 
+-	bool queryLayout(buffer_handle_t camera3Buffer, PixelFormat pixelFormat);
++	bool queryLayout(buffer_handle_t camera3Buffer, PixelFormat pixelFormat, const Size &size);
++	bool queryLayoutLockYcbcr(buffer_handle_t camera3Buffer,
++				       PixelFormat pixelFormat, const Size &size,
++				       std::vector<PlaneInfo> &outPlanes, bool &outSwapsChroma);
+ 	void map();
+ 
+ 	int fd_;
+@@ -109,7 +112,7 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 	if (android::GraphicBufferMapper::get().getWidth(camera3Buffer, &width_) != android::OK)
+ 		width_ = 0;
+ 
+-	if (queryLayout(camera3Buffer, pixelFormat))
++	if (queryLayout(camera3Buffer, pixelFormat, size))
+ 		return;
+ 
+ 	/*
+@@ -179,110 +182,217 @@ unsigned int planeSize(const android::ui::PlaneLayout &layout)
+  * available or doesn't match the planes of \a pixelFormat.
+  */
+ bool CameraBuffer::Private::queryLayout(buffer_handle_t camera3Buffer,
+-					PixelFormat pixelFormat)
++					PixelFormat pixelFormat, const Size &size)
+ {
+-	std::vector<android::ui::PlaneLayout> layouts;
++	auto queryFromMapper = [&]() -> bool {
++		std::vector<android::ui::PlaneLayout> layouts;
+ 
+-	android::status_t ret =
+-		android::GraphicBufferMapper::get().getPlaneLayouts(camera3Buffer, &layouts);
+-	if (ret != android::OK || layouts.empty())
+-		return false;
+-
+-	for (const auto &[i, layout] : utils::enumerate(layouts))
+-		LOG(HAL, Debug)
+-			<< "Gralloc plane " << i << ": offset " << layout.offsetInBytes
+-			<< ", stride " << layout.strideInBytes << ", size "
+-			<< layout.totalSizeInBytes << ", " << layout.widthInSamples
+-			<< "x" << layout.heightInSamples << ", increment "
+-			<< layout.sampleIncrementInBits << " bits, "
+-			<< layout.components.size() << " components";
++		android::status_t ret =
++			android::GraphicBufferMapper::get().getPlaneLayouts(camera3Buffer, &layouts);
++		if (ret != android::OK || layouts.empty())
++			return false;
+ 
+-	const auto &info = PixelFormatInfo::info(pixelFormat);
+-	std::vector<PlaneInfo> planes;
++		for (const auto &[i, layout] : utils::enumerate(layouts))
++			LOG(HAL, Debug)
++				<< "Gralloc plane " << i << ": offset " << layout.offsetInBytes
++				<< ", stride " << layout.strideInBytes << ", size "
++				<< layout.totalSizeInBytes << ", " << layout.widthInSamples
++				<< "x" << layout.heightInSamples << ", increment "
++				<< layout.sampleIncrementInBits << " bits, "
++				<< layout.components.size() << " components";
++
++		const auto &info = PixelFormatInfo::info(pixelFormat);
++		std::vector<PlaneInfo> planes;
++
++		if (layouts.size() == info.numPlanes()) {
++			for (const android::ui::PlaneLayout &layout : layouts)
++				planes.push_back({
++					static_cast<unsigned int>(layout.strideInBytes),
++					static_cast<unsigned int>(layout.offsetInBytes),
++					planeSize(layout),
++				});
++		} else if (layouts.size() == 3 && info.numPlanes() == 2 &&
++			   layouts[1].sampleIncrementInBits == 8 &&
++			   layouts[2].sampleIncrementInBits == 8) {
++			/*
++			 * Planar YUV, which gralloc can pick for an implementation
++			 * defined format (MediaTek does for GPU texture usage). Report
++			 * the Y, Cb and Cr planes in that order; the YUV post-processor
++			 * writes them.
++			 */
++			const bool crFirst =
++				componentOffset(layouts[1], PlaneLayoutComponentType::CR) >= 0;
++
++			for (unsigned int i : { 0u, crFirst ? 2u : 1u, crFirst ? 1u : 2u })
++				planes.push_back({
++					static_cast<unsigned int>(layouts[i].strideInBytes),
++					static_cast<unsigned int>(layouts[i].offsetInBytes),
++					planeSize(layouts[i]),
++				});
++		} else if (layouts.size() == 3 && info.numPlanes() == 2) {
++			/*
++			 * Semi-planar YUV described with separate, interleaved Cb and
++			 * Cr planes.
++			 */
++			const android::ui::PlaneLayout &cb = layouts[1];
++			const android::ui::PlaneLayout &cr = layouts[2];
++			const int64_t first = std::min(cb.offsetInBytes, cr.offsetInBytes);
++			const int64_t last = std::max(cb.offsetInBytes, cr.offsetInBytes);
++
++			if (cb.sampleIncrementInBits != 16 || cr.sampleIncrementInBits != 16 ||
++			    last - first != 1)
++				return false;
+ 
+-	if (layouts.size() == info.numPlanes()) {
+-		for (const android::ui::PlaneLayout &layout : layouts)
+ 			planes.push_back({
+-				static_cast<unsigned int>(layout.strideInBytes),
+-				static_cast<unsigned int>(layout.offsetInBytes),
+-				planeSize(layout),
++				static_cast<unsigned int>(layouts[0].strideInBytes),
++				static_cast<unsigned int>(layouts[0].offsetInBytes),
++				static_cast<unsigned int>(layouts[0].totalSizeInBytes),
+ 			});
+-	} else if (layouts.size() == 3 && info.numPlanes() == 2 &&
+-		   layouts[1].sampleIncrementInBits == 8 &&
+-		   layouts[2].sampleIncrementInBits == 8) {
+-		/*
+-		 * Planar YUV, which gralloc can pick for an implementation
+-		 * defined format (MediaTek does for GPU texture usage). Report
+-		 * the Y, Cb and Cr planes in that order; the YUV post-processor
+-		 * writes them.
+-		 */
+-		const bool crFirst =
+-			componentOffset(layouts[1], PlaneLayoutComponentType::CR) >= 0;
+-
+-		for (unsigned int i : { 0u, crFirst ? 2u : 1u, crFirst ? 1u : 2u })
+ 			planes.push_back({
+-				static_cast<unsigned int>(layouts[i].strideInBytes),
+-				static_cast<unsigned int>(layouts[i].offsetInBytes),
+-				planeSize(layouts[i]),
++				static_cast<unsigned int>(cb.strideInBytes),
++				static_cast<unsigned int>(first),
++				std::max(planeSize(cb), planeSize(cr)),
+ 			});
+-	} else if (layouts.size() == 3 && info.numPlanes() == 2) {
++		} else {
++			return false;
++		}
++
++		for (const auto &[i, plane] : utils::enumerate(planes)) {
++			if (bufferLength_ < plane.offset + plane.size) {
++				LOG(HAL, Error) << "Gralloc plane " << i << " is out of buffer:"
++						<< " plane offset=" << plane.offset
++						<< ", plane size=" << plane.size
++						<< ", buffer length=" << bufferLength_;
++				return false;
++			}
++		}
++
+ 		/*
+-		 * Semi-planar YUV described with separate, interleaved Cb and
+-		 * Cr planes.
++		 * Note a semi-planar chroma order opposite to the pixel format's, as
++		 * NV21 for an NV12 stream. The YUV post-processor swaps it.
+ 		 */
+-		const android::ui::PlaneLayout &cb = layouts[1];
+-		const android::ui::PlaneLayout &cr = layouts[2];
+-		const int64_t first = std::min(cb.offsetInBytes, cr.offsetInBytes);
+-		const int64_t last = std::max(cb.offsetInBytes, cr.offsetInBytes);
++		if (planes.size() == 2 &&
++		    (pixelFormat == formats::NV12 || pixelFormat == formats::NV21)) {
++			int64_t cb = -1;
++			int64_t cr = -1;
++
++			for (const android::ui::PlaneLayout &layout : layouts) {
++				cb = std::max(cb, componentOffset(layout, PlaneLayoutComponentType::CB));
++				cr = std::max(cr, componentOffset(layout, PlaneLayoutComponentType::CR));
++			}
++
++			swapsChroma_ = cb >= 0 && cr >= 0 &&
++				       (cr < cb) != (pixelFormat == formats::NV21);
++		}
+ 
+-		if (cb.sampleIncrementInBits != 16 || cr.sampleIncrementInBits != 16 ||
+-		    last - first != 1)
+-			return false;
++		planeInfo_ = std::move(planes);
++
++		return true;
++	};
++
++	if (queryFromMapper())
++		return true;
++	return queryLayoutLockYcbcr(camera3Buffer, pixelFormat, size, planeInfo_, swapsChroma_);
++}
+ 
+-		planes.push_back({
+-			static_cast<unsigned int>(layouts[0].strideInBytes),
+-			static_cast<unsigned int>(layouts[0].offsetInBytes),
+-			static_cast<unsigned int>(layouts[0].totalSizeInBytes),
+-		});
+-		planes.push_back({
+-			static_cast<unsigned int>(cb.strideInBytes),
+-			static_cast<unsigned int>(first),
+-			std::max(planeSize(cb), planeSize(cr)),
+-		});
++bool CameraBuffer::Private::queryLayoutLockYcbcr(buffer_handle_t camera3Buffer,
++					      PixelFormat pixelFormat,
++					      const Size &size,
++					      std::vector<PlaneInfo> &outPlanes,
++					      bool &outSwapsChroma)
++{
++	if (pixelFormat != formats::NV12 && pixelFormat != formats::NV21)
++		return false;
++
++	android::GraphicBufferMapper &mapper = android::GraphicBufferMapper::get();
++	android_ycbcr ycbcr{};
++	const android::Rect bounds(0, 0, size.width, size.height);
++	const uint32_t usage = GRALLOC_USAGE_SW_READ_OFTEN;
++	if (mapper.lockYCbCr(camera3Buffer, usage, bounds, &ycbcr) != android::OK || !ycbcr.y) {
++		mapper.unlock(camera3Buffer);
++		LOG(HAL, Debug) << "lockYCbCr failed for " << size << " format " << pixelFormat;
++		return false;
++	}
++
++	void *vaddr = nullptr;
++	off_t yOffFromBase = 0;
++	if (mapper.lock(camera3Buffer, usage, bounds, &vaddr) == android::OK && vaddr) {
++		yOffFromBase = static_cast<off_t>(reinterpret_cast<uintptr_t>(ycbcr.y) - reinterpret_cast<uintptr_t>(vaddr));
++		mapper.unlock(camera3Buffer);
++	}
++	mapper.unlock(camera3Buffer);
++
++	if (yOffFromBase < 0 || yOffFromBase > 65536) {
++		LOG(HAL, Warning) << "Unexpected yOffFromBase " << yOffFromBase;
++		return false;
++	}
++
++	const size_t ystride = ycbcr.ystride;
++	const size_t cstride = ycbcr.cstride;
++	if (!ystride || !cstride || ystride > size.width * 4 || cstride > size.width * 4) {
++		LOG(HAL, Warning) << "Implausible strides y=" << ystride << " c=" << cstride;
++		return false;
++	}
++
++	const uintptr_t yAddr = reinterpret_cast<uintptr_t>(ycbcr.y);
++	const uintptr_t cbAddr = reinterpret_cast<uintptr_t>(ycbcr.cb);
++	const uintptr_t crAddr = reinterpret_cast<uintptr_t>(ycbcr.cr);
++	const unsigned int ySize = static_cast<unsigned int>(ystride * size.height);
++	const unsigned int cHeight = static_cast<unsigned int>((size.height + 1) / 2);
++	const unsigned int cSize = static_cast<unsigned int>(cstride * cHeight);
++
++	std::vector<PlaneInfo> planes;
++	if (ycbcr.chroma_step == 2 && ycbcr.cb && ycbcr.cr) {
++		const uintptr_t minC = std::min(cbAddr, crAddr);
++		const off_t cOffFromBase = yOffFromBase + static_cast<off_t>(minC - yAddr);
++		if (cOffFromBase < 0)
++			return false;
++		planes.push_back({ static_cast<unsigned int>(ystride), static_cast<unsigned int>(yOffFromBase), ySize });
++		planes.push_back({ static_cast<unsigned int>(cstride), static_cast<unsigned int>(cOffFromBase), cSize });
++		const bool memoryCrFirst = crAddr < cbAddr;
++		outSwapsChroma = (memoryCrFirst != (pixelFormat == formats::NV21));
++	} else if (ycbcr.chroma_step == 1 && ycbcr.cb && ycbcr.cr) {
++		const off_t cbOff = yOffFromBase + static_cast<off_t>(cbAddr - yAddr);
++		const off_t crOff = yOffFromBase + static_cast<off_t>(crAddr - yAddr);
++		if (cbOff < 0 || crOff < 0)
++			return false;
++		planes.push_back({ static_cast<unsigned int>(ystride), static_cast<unsigned int>(yOffFromBase), ySize });
++		planes.push_back({ static_cast<unsigned int>(cstride), static_cast<unsigned int>(cbOff), cSize });
++		planes.push_back({ static_cast<unsigned int>(cstride), static_cast<unsigned int>(crOff), cSize });
++		outSwapsChroma = false;
+ 	} else {
++		LOG(HAL, Warning) << "Unsupported chroma_step " << ycbcr.chroma_step;
+ 		return false;
+ 	}
+ 
+ 	for (const auto &[i, plane] : utils::enumerate(planes)) {
+-		if (bufferLength_ < plane.offset + plane.size) {
+-			LOG(HAL, Error) << "Gralloc plane " << i << " is out of buffer:"
+-					<< " plane offset=" << plane.offset
+-					<< ", plane size=" << plane.size
+-					<< ", buffer length=" << bufferLength_;
++		if (plane.offset >= static_cast<unsigned int>(bufferLength_)) {
++			LOG(HAL, Warning) << "lockYCbCr plane " << i << " offset " << plane.offset
++					  << " exceeds dmabuf length " << bufferLength_;
+ 			return false;
+ 		}
+-	}
+-
+-	/*
+-	 * Note a semi-planar chroma order opposite to the pixel format's, as
+-	 * NV21 for an NV12 stream. The YUV post-processor swaps it.
+-	 */
+-	if (planes.size() == 2 &&
+-	    (pixelFormat == formats::NV12 || pixelFormat == formats::NV21)) {
+-		int64_t cb = -1;
+-		int64_t cr = -1;
+-
+-		for (const android::ui::PlaneLayout &layout : layouts) {
+-			cb = std::max(cb, componentOffset(layout, PlaneLayoutComponentType::CB));
+-			cr = std::max(cr, componentOffset(layout, PlaneLayoutComponentType::CR));
++		unsigned int span = static_cast<unsigned int>(bufferLength_) - plane.offset;
++		for (const auto &other : planes) {
++			if (other.offset > plane.offset && other.offset - plane.offset < span)
++				span = other.offset - plane.offset;
+ 		}
+-
+-		swapsChroma_ = cb >= 0 && cr >= 0 &&
+-			       (cr < cb) != (pixelFormat == formats::NV21);
++		if (plane.size > span)
++			planes[i].size = span;
+ 	}
+ 
+-	planeInfo_ = std::move(planes);
++	if (planes.size() >= 2) {
++		LOG(HAL, Debug) << "lockYCbCr layout for " << size << " " << pixelFormat
++				<< ": numPlanes=" << planes.size() << " yStride=" << planes[0].stride
++				<< " offs=[" << planes[0].offset << "," << planes[1].offset
++				<< (planes.size() >= 3 ? "," : "") << (planes.size() >= 3 ? planes[2].offset : 0) << "]"
++				<< " strides=[" << planes[0].stride << "," << planes[1].stride
++				<< (planes.size() >= 3 ? "," : "") << (planes.size() >= 3 ? planes[2].stride : 0) << "]"
++				<< " sizes=[" << planes[0].size << "," << planes[1].size
++				<< (planes.size() >= 3 ? "," : "") << (planes.size() >= 3 ? planes[2].size : 0) << "]"
++				<< " cStep=" << ycbcr.chroma_step << " swaps=" << outSwapsChroma << " fdLen=" << bufferLength_;
++	}
+ 
++	outPlanes = std::move(planes);
+ 	return true;
+ }
+ 
+diff --git a/src/android/mm/dmabuf_frame_buffer_allocator.cpp b/src/android/mm/dmabuf_frame_buffer_allocator.cpp
+index 2754ce8..31b52bb 100644
+--- a/src/android/mm/dmabuf_frame_buffer_allocator.cpp
++++ b/src/android/mm/dmabuf_frame_buffer_allocator.cpp
+@@ -37,9 +37,7 @@ class PlatformFrameBufferAllocator::Private : public Extensible::Private
+ public:
+ 	Private(CameraDevice *const cameraDevice)
+ 		: cameraDevice_(cameraDevice),
+-		  allocator_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
+-			     DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+-			     DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
++		  allocator_(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap)
+ 	{
+ 	}
+ 
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 8186642..30ed6aa 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -520,6 +520,31 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("gc08a3", CameraSensorHelperGc08a3)
+ 
++class CameraSensorHelperHi1337 : public CameraSensorHelper
++{
++public:
++	uint32_t gainCode(double gain) const override
++	{
++		/* V4L2 BASEGAIN=64 scale: 64 -> 1.0x, step 4 -> 1/16x, max 1024 -> 16.0x. */
++		long code = std::lround(gain * 64.0 / 4.0) * 4;
++		if (code < 64)
++			code = 64;
++		else if (code > 1024)
++			code = 1024;
++		return static_cast<uint32_t>(code);
++	}
++
++	double gain(uint32_t gainCode) const override
++	{
++		if (gainCode < 64)
++			gainCode = 64;
++		else if (gainCode > 1024)
++			gainCode = 1024;
++		return gainCode / 64.0;
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("hi1337", CameraSensorHelperHi1337)
++
+ class CameraSensorHelperHi846 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/libipa/exposure_mode_helper.cpp b/src/ipa/libipa/exposure_mode_helper.cpp
+index 01c5cba..9cbdeba 100644
+--- a/src/ipa/libipa/exposure_mode_helper.cpp
++++ b/src/ipa/libipa/exposure_mode_helper.cpp
+@@ -134,9 +134,9 @@ utils::Duration ExposureModeHelper::clampExposureTime(utils::Duration exposureTi
+ 	utils::Duration exp;
+ 
+ 	clamped = std::clamp(exposureTime, minExposureTime_, maxExposureTime_);
+-	exp = static_cast<long>(clamped / lineDuration_) * lineDuration_;
++	exp = static_cast<long>(clamped.count() / lineDuration_.count()) * lineDuration_;
+ 	if (quantizationGain)
+-		*quantizationGain = clamped / exp;
++		*quantizationGain = clamped.count() / exp.count();
+ 
+ 	return exp;
+ }
+@@ -213,7 +213,7 @@ ExposureModeHelper::splitExposure(utils::Duration exposure) const
+ 		quantGain *= quantGain2;
+ 
+ 		return { exposureTime, gain, quantGain,
+-			 exposure / (exposureTime * gain * quantGain) };
++			 exposure.count() / (exposureTime * gain * quantGain).count() };
+ 	}
+ 
+ 	double stageGain = clampGain(1.0);
+@@ -235,21 +235,21 @@ ExposureModeHelper::splitExposure(utils::Duration exposure) const
+ 		/* Clamp the gain to lastStageGain and regulate exposureTime. */
+ 		if (stageExposureTime * lastStageGain >= exposure) {
+ 			exposureTime = clampExposureTime(exposure / lastStageGain, &quantGain);
+-			gain = clampGain(exposure / exposureTime, &quantGain2);
++			gain = clampGain(exposure.count() / exposureTime.count(), &quantGain2);
+ 			quantGain *= quantGain2;
+ 
+ 			return { exposureTime, gain, quantGain,
+-				 exposure / (exposureTime * gain * quantGain) };
++				 exposure.count() / (exposureTime * gain * quantGain).count() };
+ 		}
+ 
+ 		/* Clamp the exposureTime to stageExposureTime and regulate gain. */
+ 		if (stageExposureTime * stageGain >= exposure) {
+ 			exposureTime = stageExposureTime;
+-			gain = clampGain(exposure / exposureTime, &quantGain2);
++			gain = clampGain(exposure.count() / exposureTime.count(), &quantGain2);
+ 			quantGain *= quantGain2;
+ 
+ 			return { exposureTime, gain, quantGain,
+-				 exposure / (exposureTime * gain * quantGain) };
++				 exposure.count() / (exposureTime * gain * quantGain).count() };
+ 		}
+ 
+ 		lastStageGain = stageGain;
+@@ -263,11 +263,11 @@ ExposureModeHelper::splitExposure(utils::Duration exposure) const
+ 	 * exposure time is maxed before gain is touched at all.
+ 	 */
+ 	exposureTime = clampExposureTime(exposure / stageGain, &quantGain);
+-	gain = clampGain(exposure / exposureTime, &quantGain2);
++	gain = clampGain(exposure.count() / exposureTime.count(), &quantGain2);
+ 	quantGain *= quantGain2;
+ 
+ 	return { exposureTime, gain, quantGain,
+-		 exposure / (exposureTime * gain * quantGain) };
++		 exposure.count() / (exposureTime * gain * quantGain).count() };
+ }
+ 
+ /**
+diff --git a/src/ipa/libipa/lux.cpp b/src/ipa/libipa/lux.cpp
+index 12ba073..e951b47 100644
+--- a/src/ipa/libipa/lux.cpp
++++ b/src/ipa/libipa/lux.cpp
+@@ -156,7 +156,7 @@ double Lux::estimateLux(utils::Duration exposureTime,
+ 			const Histogram &yHist) const
+ {
+ 	double currentY = yHist.interQuantileMean(0, 1);
+-	double exposureTimeRatio = referenceExposureTime_ / exposureTime;
++	double exposureTimeRatio = referenceExposureTime_.count() / exposureTime.count();
+ 	double aGainRatio = referenceAnalogueGain_ / aGain;
+ 	double dGainRatio = referenceDigitalGain_ / dGain;
+ 	double yRatio = (currentY / yHist.bins()) / referenceY_;
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index 60df33b..8d7804b 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -261,6 +261,9 @@ int Agc::configure(IPAContext &context,
+ 	state.ramping = false;
+ 	state.starting = true;
+ 	state.valid = true;
++	prevAeExposure_ = 0.0;
++	prevAeGain_ = 0.0;
++	aeStableFrames_ = 0;
+ 
+ 	return 0;
+ }
+@@ -312,7 +315,7 @@ void Agc::queueRequest(IPAContext &context,
+ 	const utils::Duration minFrameDuration =
+ 		std::chrono::microseconds((*frameDurationLimits).front());
+ 	context.activeState.agc.vblankMin =
+-		std::clamp<int64_t>(minFrameDuration / agc.lineDuration - height,
++		std::clamp<int64_t>(minFrameDuration.count() / agc.lineDuration.count() - height,
+ 				    agc.vblankMin, agc.vblankMax);
+ 
+ 	/*
+@@ -321,7 +324,7 @@ void Agc::queueRequest(IPAContext &context,
+ 	 */
+ 	const utils::Duration maxFrameDuration =
+ 		std::chrono::microseconds((*frameDurationLimits).back());
+-	const int64_t frameLength = maxFrameDuration / agc.lineDuration;
++	const int64_t frameLength = maxFrameDuration.count() / agc.lineDuration.count();
+ 	const int64_t exposureLimit = height + agc.vblankMax - agc.exposureMargin;
+ 
+ 	context.activeState.agc.exposureMax =
+@@ -373,6 +376,19 @@ void Agc::process(IPAContext &context,
+ 	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
+ 	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
+ 	metadata.set(controls::DigitalGain, frameContext.digitalGain);
++	const double curAeExp = static_cast<double>(frameContext.sensor.exposure);
++	const double curAeGain = static_cast<double>(frameContext.sensor.gain);
++	if (prevAeExposure_ > 0.0 &&
++	    std::abs(curAeExp - prevAeExposure_) <= 0.01 * prevAeExposure_ &&
++	    std::abs(curAeGain - prevAeGain_) <= 0.01 * prevAeGain_)
++		aeStableFrames_++;
++	else
++		aeStableFrames_ = 1;
++	prevAeExposure_ = curAeExp;
++	prevAeGain_ = curAeGain;
++	const bool aeConverged = aeStableFrames_ >= 6;
++	metadata.set(controls::AeState, aeConverged ? controls::AeStateConverged
++				     : controls::AeStateSearching);
+ 	const float gain = frameContext.sensor.gain * frameContext.digitalGain;
+ 	if (std::isfinite(gain) && gain > 0.0f) {
+ 		if (stillChromaNrHigh_ > 0.0f) {
+diff --git a/src/ipa/simple/algorithms/agc.h b/src/ipa/simple/algorithms/agc.h
+index dff7a6f..601303f 100644
+--- a/src/ipa/simple/algorithms/agc.h
++++ b/src/ipa/simple/algorithms/agc.h
+@@ -99,6 +99,9 @@ private:
+ 	double noiseReadFloor_;
+ 	/* How many pixels the sensor averages into a sample in this mode */
+ 	double binning_ = 1.0;
++	double prevAeExposure_ = 0.0;
++	double prevAeGain_ = 0.0;
++	unsigned int aeStableFrames_ = 0;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index f5a7c50..cd08254 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1,3 +1,4 @@
++#include <cmath>
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ /*
+  * Copyright (C) 2020, Laurent Pinchart
+@@ -36,6 +37,7 @@
+ 
+ #include "libcamera/internal/camera.h"
+ #include "libcamera/internal/camera_manager.h"
++#include "libcamera/internal/camera_lens.h"
+ #include "libcamera/internal/camera_sensor.h"
+ #include "libcamera/internal/camera_sensor_properties.h"
+ #include "libcamera/internal/converter.h"
+@@ -357,6 +359,7 @@ public:
+ 	 */
+ 	std::list<Entity> entities_;
+ 	std::unique_ptr<CameraSensor> sensor_;
++	int32_t lastFocusDac_ = -1;
+ 	V4L2VideoDevice *video_;
+ 	V4L2Subdevice *frameStartEmitter_;
+ 
+@@ -955,6 +958,10 @@ void SimpleCameraData::updateFrameDurationLimits()
+ 			<< maxDuration << " us";
+ 	}
+ 
++	if (sensor_ && sensor_->focusLens())
++		ctrlMap[&controls::LensPosition] =
++			ControlInfo(ControlValue(0.0f), ControlValue(14.2857f), ControlValue(0.0f));
++
+ 	controlInfo_ = ControlInfoMap(std::move(ctrlMap), controls::controls);
+ }
+ 
+@@ -1103,10 +1110,29 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 			 * already here.
+ 			 */
+ 			const ControlList actual = delayedCtrls_->get(buffer->metadata().sequence);
+-			int32_t exposure = actual.contains(V4L2_CID_EXPOSURE)
+-				? actual.get(V4L2_CID_EXPOSURE).get<int32_t>() : 0;
+-			int32_t gainCode = actual.contains(V4L2_CID_ANALOGUE_GAIN)
+-				? actual.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>() : -1;
++			auto readIntCtrl = [&](unsigned int cid, int32_t defVal) -> int32_t {
++				if (!actual.contains(cid))
++					return defVal;
++				const ControlValue cv = actual.get(cid);
++				if (cv.isArray())
++					return defVal;
++				switch (cv.type()) {
++				case ControlTypeInteger32:
++					return cv.get<int32_t>();
++				case ControlTypeInteger64:
++					return static_cast<int32_t>(std::clamp<int64_t>(cv.get<int64_t>(), -2147483648LL, 2147483647LL));
++				case ControlTypeUnsigned32:
++					return static_cast<int32_t>(cv.get<uint32_t>());
++				case ControlTypeUnsigned16:
++					return static_cast<int32_t>(cv.get<uint16_t>());
++				case ControlTypeByte:
++					return static_cast<int32_t>(cv.get<uint8_t>());
++				default:
++					return defVal;
++				}
++			};
++			int32_t exposure = readIntCtrl(V4L2_CID_EXPOSURE, 0);
++			int32_t gainCode = readIntCtrl(V4L2_CID_ANALOGUE_GAIN, -1);
+ 			swIsp_->queueBuffers(request->sequence(), buffer,
+ 					     conversionQueue_.front().outputs,
+ 					     zoomCrop(conversionQueue_.front().request), exposure, gainCode);
+@@ -1896,6 +1922,14 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ void SimplePipelineHandler::stopDevice(Camera *camera)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
++
++	/* Park VCM back to DAC 0 (infinity, zero coil current) on stream stop
++	 * so leaving manual focus at a non-zero position never drains coil current
++	 * while the camera provider keeps the lens subdev open. */
++	if (data->sensor_ && data->sensor_->focusLens() && data->lastFocusDac_ != 0) {
++		data->sensor_->focusLens()->setFocusPosition(0);
++		data->lastFocusDac_ = -1;
++	}
+ 	V4L2VideoDevice *video = data->video_;
+ 	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
+ 
+@@ -1928,6 +1962,29 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ 	SimpleCameraData *data = cameraData(camera);
+ 	int ret;
+ 
++	/* Apply manual focus position only when the target DAC changes, so the
++	 * 20 ms VCM DAC settling time never penalises steady-state frame rate.
++	 * Linear DAC <-> dioptre map between 0 D (infinity, DAC 0) and 14.2857 D
++	 * (7 cm macro, DAC 1023), calibrated as approximate.
++	 */
++	if (data->sensor_ && data->sensor_->focusLens()) {
++		const auto &lensPos = request->controls().get(controls::LensPosition);
++		if (lensPos) {
++			float dioptre = *lensPos;
++			if (std::isfinite(dioptre)) {
++				constexpr float maxDioptre = 14.2857f;
++				dioptre = std::clamp(dioptre, 0.0f, maxDioptre);
++				int32_t dac = static_cast<int32_t>(
++					std::lround(dioptre * (1023.0f / maxDioptre)));
++				dac = std::clamp(dac, 0, 1023);
++				if (dac != data->lastFocusDac_) {
++					if (data->sensor_->focusLens()->setFocusPosition(dac) == 0)
++						data->lastFocusDac_ = dac;
++				}
++			}
++		}
++	}
++
+ 	std::map<const Stream *, FrameBuffer *> buffers;
+ 	bool metadataRequired = false;
+ 
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 2804315..27fd954 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -151,6 +151,9 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 			},
+ 			.sensorDelays = { },
+ 		} },
++		{ "hi1337", {
++			.unitCellSize = { 1004, 1005 },
++		} },
+ 		{ "hm1246", {
+ 			.unitCellSize = { 3000, 3000 },
+ 			.testPatternModes =  {
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index fd41b56..b8c39af 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1278,6 +1278,9 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+ 	if (!in.isValid() || !out.isValid()) {
+ 		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
+ 		metadata.status = FrameMetadata::FrameError;
++		dmaSyncers.clear();
++		outputBufferReady.emit(output);
++		inputBufferReady.emit(input);
+ 		return;
+ 	}
+ 
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 5737e6f..eb7583e 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -76,7 +76,7 @@ bool isShaderTemporary(std::string_view name)
+ 	constexpr size_t suffixOffset = markerOffset + marker.size();
+ 
+ 	return name.size() == suffixOffset + suffixLength &&
+-	       name.starts_with(prefix) && name.substr(markerOffset, marker.size()) == marker &&
++	       name.substr(0, prefix.size()) == prefix && name.substr(markerOffset, marker.size()) == marker &&
+ 	       name.substr(prefix.size(), hashLength).find_first_not_of("0123456789abcdef") ==
+ 		       std::string_view::npos &&
+ 	       name.substr(suffixOffset).find_first_not_of(

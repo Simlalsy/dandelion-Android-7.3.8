@@ -8,6 +8,7 @@ service vendor.camera-provider-2-4 /vendor/bin/hw/android.hardware.camera.provid
     stdio_to_kmsg
 
 on post-fs-data
+    exec - root root -- /vendor/bin/zz930-gc5035-load.sh
     chown root cameraserver /dev/media0
     chmod 0660 /dev/media0
     chown root cameraserver /dev/video0

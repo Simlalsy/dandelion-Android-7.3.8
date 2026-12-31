@@ -44,7 +44,8 @@
 11. **IPA 代理启动期断言修复（生成后处理）**：上游 mojom 模板为 `IPAProxySoftThreaded` 生成的 `setSensorControlsHandler`、`setIspParamsHandler`、`metadataReadyHandler` 含有 `ASSERT(state_ != ProxyStopped)`。在 libcamera `simple` 管线中，provider 启动枚举阶段 `CameraCapabilities::initializeStreamConfigurations()` 会执行 `Camera::configure()` 并在 IPA 代理仍处于 `ProxyStopped` 状态时触发 `setSensorControls` 信号，直接断言 SIGABRT 崩溃（真机 tombstone 回溯已实证）。`setup_workdir.sh` 在生成 mojom 代码后自动将这 3 处断言精确替换为 `if (state_ == ProxyStopped) return;`（带数量==3 严格校验），保证正常推流期信号不受影响。
 
 
-10. **后处理工作线程先停止再释放资源（修复拍照中切流/关相机死锁）**：上游 `CameraDevice::stop()` 在 `camera_->stop()` 后直接 `descriptors_ = {}` 并 `streams_.clear()`，而 `CameraStream::~CameraStream()` 又在析构函数体里先 `allocatedBuffers_.clear()`/`allocator_.reset()`、之后才析构成员 `worker_` 去 join 后处理线程。当 13MP 高负载 JPEG 仍在 `PostProcessorWorker` 线程内编码时切分辨率（`configureStreams()` 入口即调用 `stop()`）或关闭相机，worker 线程会继续访问已被释放的 `streamBuffer->request`（在编码与 `streamProcessingComplete()` 中解引用并加锁）以及已释放的源帧缓冲（use-after-free / 死锁，真机上会导致 provider 乃至依赖它的系统服务与 adbd 失去响应）。本补丁新增 `CameraStream::stopWorker()`：在 `CameraDevice::stop()` 释放 `descriptors_`/`streams_` 之前先 join 停止全部 worker 线程，并在 `~CameraStream()` 函数体最开头先 `worker_.reset()`，同时为 `process()` 增加 `worker_` 空指针防御。
+12. **后处理工作线程先停止再释放资源（修复拍照中切流/关相机死锁）**：上游 `CameraDevice::stop()` 在 `camera_->stop()` 后直接 `descriptors_ = {}` 并 `streams_.clear()`，而 `CameraStream::~CameraStream()` 又在析构函数体里先 `allocatedBuffers_.clear()`/`allocator_.reset()`、之后才析构成员 `worker_` 去 join 后处理线程。当 13MP 高负载 JPEG 仍在 `PostProcessorWorker` 线程内编码时切分辨率（`configureStreams()` 入口即调用 `stop()`）或关闭相机，worker 线程会继续访问已被释放的 `streamBuffer->request`（在编码与 `streamProcessingComplete()` 中解引用并加锁）以及已释放的源帧缓冲（use-after-free / 死锁，真机上会导致 provider 乃至依赖它的系统服务与 adbd 失去响应）。本补丁新增 `CameraStream::stopWorker()`：在 `CameraDevice::stop()` 释放 `descriptors_`/`streams_` 之前先 join 停止全部 worker 线程，并在 `~CameraStream()` 函数体最开头先 `worker_.reset()`，同时为 `process()` 增加 `worker_` 空指针防御。
+13. **GC5035 前置摄像头增益 Helper**：`src/ipa/libipa/camera_sensor_helper.cpp` 新增 `CameraSensorHelperGc5035` 并注册 `"gc5035"`：内核 `gc5035` 驱动的 `ANALOGUE_GAIN` 范围为 `64..1024`（64 = 1.0x、1024 = 16.0x，1 码 = 1/64x），`gainCode(gain)` 返回 `clamp(round(gain*64), 64, 1024)`，`gain(code)` 返回 `code/64.0`，`blackLevel_` 设为 `4096`。缺少该 helper 时软件 ISP 会把码值 64 当作 64x 线性增益导致严重过曝。
 
 ## 3. 从零复现构建
 
@@ -122,13 +123,16 @@ setprop ctl.start vendor.camera-provider-2-4
 | `configs/configuration.yaml` | `/vendor/etc/libcamera/configuration.yaml` |
 | `configs/camera_hal.yaml` | `/vendor/etc/libcamera/camera_hal.yaml` |
 | `configs/ipa/simple/hi1337.yaml` | `/vendor/etc/libcamera/ipa/simple/hi1337.yaml` |
+| `configs/ipa/simple/gc5035.yaml` | `/vendor/etc/libcamera/ipa/simple/gc5035.yaml`（前摄 GC5035 调谐文件；前摄启用时**必须存在**，否则该摄头 `ipa->init` 失败） |
 | 上游 `src/ipa/simple/data/uncalibrated.yaml` | `/vendor/etc/libcamera/ipa/simple/uncalibrated.yaml`（软件 ISP 回退标定文件） |
-| `etc/init/dandelion-camera.rc` | `/vendor/etc/init/dandelion-camera.rc` |
+| `etc/init/dandelion-camera.rc` | `/vendor/etc/init/dandelion-camera.rc`（`on post-fs-data` 首行同步 `exec` `zz930-gc5035-load.sh`） |
+| `etc/bin/zz930-gc5035-load.sh` | `/vendor/bin/zz930-gc5035-load.sh`（权限 `0755` `root:root`） |
+| `build_gc5035_ko.sh` 编出的 `gc5035.ko` | `/vendor/lib/modules-930/gc5035.ko`（权限 `0644` `root:root`；**放持久子目录**，勿放 `/vendor` 根目录或跨重启放 `/data/local/tmp`，二者开机都会被清理） |
 | `etc/vintf/reference-camera-provider-2.4.xml` | **仅作参考片段，不要直接拷入 `manifest/`**：本机 `/vendor/etc/vintf/manifest.xml` 已声明 `android.hardware.camera.provider` `@2.4::ICameraProvider/legacy/0`；若目标系统确实未声明，参照该片段合并进现有 `manifest.xml`（重复声明会导致 VINTF 冲突） |
 | 仓库 `tools/persist930/persist_files/zz930hal-prep.sh` | `/vendor/bin/zz930hal-prep.sh`（权限 `0755`） |
 
 部署与运行说明：
-- `dandelion-camera.rc` 已在 `on post-fs-data` 中设置 `/dev/media0`、`/dev/video0`、`/dev/v4l-subdev0..3`（`0..2` 为传感器/SENINF/CAMSV，`3` 为 CN3927AF VCM 镜头马达子设备，缺少 `v4l-subdev3` 权限会导致 `CameraLens` 打开子设备失败、整台相机不注册！）和 `/dev/dma_heap/*` 为 `root:camera`/`0660`（组按设备实际 camera 组调整；`cameraserver` 服务用户为 `cameraserver`、组 `cameraserver`）。注意：若系统 `/vendor/etc/init/hw/init.rc` 没有 `cameraserver` 用户/组（AID_CAMERASERVER=1047），需确认 `init` 能通过 Android `AID_CAMERASERVER` 名称解析（Android 13 bionic 内置 `cameraserver`/`aid_cameraserver` 映射）。
+- `dandelion-camera.rc` 已在 `on post-fs-data` 中设置 `/dev/media0`、`/dev/video*`、`/dev/v4l-subdev0..3`（双摄启用时前摄模块同步加载后会出现 `v4l-subdev0..5`，由加载脚本和 `zz930hal-prep.sh` 一并设为 `0:1047` `0660`）和 `/dev/dma_heap/*` 权限；并在 `on post-fs-data` **首行**同步执行 `exec - root root -- /vendor/bin/zz930-gc5035-load.sh`（仅当内核为 `7.3.8-userxd+ #930` 且 `/vendor/lib/modules-930/gc5035.ko` 存在时 `insmod`）。**为什么必须在 `post-fs-data` 同步加载 `gc5035.ko`？** `seninf` 的异步 notifier 会等 DT 中所有带 endpoint 的传感器都绑定完成才创建 `/dev/v4l-subdev*` 节点；若 `gc5035` 在相机 provider 启动后才加载，provider 启动时后摄子设备节点尚未生成，会枚举到 0 个摄像头。必须在 `class_start hal` 之前同步 `insmod` 完成绑定。
 - 手电筒需要 `/sys/class/leds/sy7803:torch/brightness` 对相机服务可写：`tools/persist930/persist_files/zz930hal-prep.sh` 将其设为 `chown 0:1047`、`chmod 0660`；同一脚本开机 `post-fs-data` 阶段对 `/dev/v4l-subdev*` 统一执行 `chown 0:1047` + `chmod 0660`（覆盖 VCM 新增的 `v4l-subdev3`），并对背光节点设为 `0:1000` `0664`。
 - 本目录附带设备端一键原子安装与回滚脚本 **`install_device.sh`**（在手机上以 root 运行；自动把旧文件备份到 `/data/local/tmp/cam_vendor_backup`、经 `.new.$$` 临时文件原子替换、设置正确属主权限并安全重启 provider）：
 
@@ -149,7 +153,13 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 4. `drivers/media/platform/mediatek/isp/mtk_camsv_mt6765.c`：`IMGO_XSIZE`（`0x230`）写 **`bpl - 1U`（每行 DMA 字节数减 1）**，与 `IMGO_STRIDE` 字节行步长 `l_stride = stride | bpl` 一致（上游 `mtk_camsv_hw.c` 同样写 `bpl - 1U`；像素域宽度由 `TG_SEN_GRAB_PXL` 负责）。**根因考据**：早期 `bpl` 只按 2 字节对齐（`2104` 宽得到 `2630` 字节）时 DMA 异常；后来同时做了“`bpl` 4 字节对齐（`2632`）”与“把 `XSIZE` 改为像素宽 `w-1`（`2103`）”两个改动——真正修好 DMA 的是 **`bpl` 4 字节对齐**，而 `XSIZE=w-1` 反而让 DMA 每行只搬 `width` 字节（RAW10 每像素仅 1 字节），使 13MP JPEG 右 20%（`x=3362` 起）残留缓冲内上一帧旧画面、1280 JPEG 右侧 9 列为未写噪声。改回 `bpl - 1U` 后，13MP 硬件流满 30fps 零错误，两张分辨率 JPEG 全宽连续无接缝。
 5. `drivers/media/platform/mediatek/isp/mtk_camsv_video.c`：`bytesperline` 按 **4 字节**对齐（`2104` 宽 RAW10 对应 `stride = 2632` 而非 2630）——硬件 DMA 的 `IMGO_STRIDE` 行距与 V4L2 `bytesperline` 同步取该值，CPU 模式下画面无错位（实测 30fps），同时消除非 4 对齐行距。
 6. `drivers/media/i2c/hi1337.c` 双模式：`mode 0` 默认 `preview_2104x1560_30fps`（`link_freq=360MHz`、`pixel_rate=288MHz`、`HTS=2880`、`VTS=3322`，`V4L2_SEL_TGT_CROP` 返回 `2104×1560` 使 AGC `binning_` 比例保持 1），`mode 1` 全像素 `capture_4208x3120_30fps`（`link_freq=720MHz`、`pixel_rate=576MHz`、4-lane `1440Mbps/lane`、`HTS=5760`、`VTS=3333`，寄存器表与 4.19 逐对一致）；`LINK_FREQ` 为菜单 `{240000000, 360000000, 720000000}` 供 `seninf` 正确读取链路频率；`CROP_BOUNDS`/`CROP_DEFAULT`/`NATIVE_SIZE` 返回 `4208×3120` 供 `PIXEL_ARRAY_SIZE` 与 `SENSOR_INFO_ACTIVE_ARRAY_SIZE` 上报。软件 ISP 软解拜耳最大有效输出宽为 `(W - 8) & ~3`，因此 HAL 对全像素输出的 JPEG/预览尺寸为 **`4200×3120`**（直接请求 `4208×3120` 会被 `Adjusted` 拒绝）。
-7. 修改 `.dts` 后必须执行 `python3 -IB scripts/dandelion/sync_fdt.py` 同步内嵌 FDT（`drivers/misc/bringup_fdt_blob.h`），并保证 `configs/dandelion-7.3.8.config` 含 `CONFIG_VIDEO_HI1337=y` 与 `CONFIG_VIDEO_CN3927AF=y`（仓库内 `.config` SHA-256 为 `df39f0f7bc367ae31308158fd816186f034adb86b6d220de8dc0bb06ed2b1228`）。完整真机已验证持久 `boot` 镜像的 boot SHA-256 为 `06b9880d32ce60cc3182746599341f225bdd940236a4f20b76e071f07c4bf43c`。
+7. 修改 `.dts` 后必须执行 `python3 -IB scripts/dandelion/sync_fdt.py` 同步内嵌 FDT（`drivers/misc/bringup_fdt_blob.h`），并保证 `configs/dandelion-7.3.8.config` 含 `CONFIG_VIDEO_HI1337=y` 与 `CONFIG_VIDEO_CN3927AF=y`。`CONFIG_VIDEO_GC5035` 默认不内建（前摄 `gc5035` 以**外部模块**方式按 `build_gc5035_ko.sh` 编译为 `gc5035.ko` 安装，从而不改动内核 `.config` 的编译 ABI 选项）。基线 `configs/dandelion-7.3.8.config` 含 `# CONFIG_VIDEO_GC5035 is not set`（显式 `n`，保证 `olddefconfig` 幂等不改 `.config` 文本；该配置文件 SHA-256 为 `2aaba104ae79f9a887c6db67ffe89bc198a7f0461c393dcf0831984e7bf5e2ac`，有效 `CONFIG_*` 赋值与原基线 2373 条完全一致）。
+8. **前摄 GC5035 内核配套改动（启用双摄时必需）**：
+   - `drivers/media/i2c/gc5035.c` + `Kconfig`/`Makefile` 条目（默认 `n`），物理参数：`i2c@11011000` 地址 `0x3f`、2-lane `clock-lanes = <2>` / `data-lanes = <1 3>`、`mclk`（GPIO100 `CMMCLK1`）速率 **26 MHz**（`clock-names = "mclk", "camtg"` 对应时钟 ID `103` 与 `3`）、复位 GPIO102、`avdd`/`dvdd`/`dovdd` supplies；
+   - `hi1337.c` 共享 `dvdd`（`vcamd`）投票释放（`dvdd_voted` 标记 + 下电 `regulator_set_voltage(r, 0, INT_MAX)`，电压被其它摄头占用且不符时返回 `-EBUSY`），与 `gc5035.c` 同样的投票释放规则配套，消除前后摄 1.1V/1.2V 电压交集冲突；
+   - `drivers/media/v4l2-core/v4l2-subdev.c`：`v4l2_subdev_enable_streams_api` 默认设为 `true`（否则 libcamera `getRouting` 返回空路由，双摄会错误回退到同一媒体管道）；
+   - `drivers/media/platform/mediatek/isp/mtk_seninf.c`：传感器/CAMSV 与 `seninf` 之间的 `device_link_add` 改为仅 `DL_FLAG_STATELESS`（去掉 `DL_FLAG_PM_RUNTIME`，避免 `seninf` runtime PM 把两颗传感器同时拉起上电撞电压）；
+   - 设备树 `seninf` `port@2` 接前摄 endpoint、`port@5` 接 `camsv@1a051000`（`interrupts = <0x00 0xf4 0x08>`），`m4u` 的 `mediatek,mt6765-iommu-ports` 包含 `<0x6c 0x6d>`，`port@0` 保持无 endpoint。
 
 ## 6. 4.19 参数对齐明细与已知边界
 
@@ -173,11 +183,23 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 - **13MP 预览帧率受 CPU 软解拜耳算力约束**：传感器与 CAMSV 在 13MP 模式下满 30 fps 出流（JPEG 已完整全像素输出），但 CPU 软解拜耳 + `PostProcessorYuv` 在 13MP 预览下约 6–7 fps；日常预览使用默认 1280×960（30 fps）体验流畅，13MP 主要用于高像素拍照与全像面取景核对。
 - **`mode: gpu` 在 Redroid 容器中实测不可用**：EGL 能初始化（`EGL 1.4 Android META-EGL`），在 `stride 2632` 下能启动渲染，但实测预览只有 **约 5–6 fps** 且画面右侧出现噪点/错位条带（Redroid 容器 EGL/dmabuf 导入与显示转换层问题）。因此 `configuration.yaml` 固定 `mode: cpu`。
 - **手动对焦已打通（无自动 AF 算法）**：`minFocusDistance=14.2857`（7cm）、`focusDistanceCalibration=APPROXIMATE`，`afAvailableModes=[0]`（仅 `OFF`）。真机实测点击 `LiveView`「对焦」按钮（`AF_MODE_OFF` + `LENS_FOCUS_DISTANCE`）从芯片 I2C 实时读回 DAC：`0D`→`0`（`0x0000`）、`7.14D`→`511`（`0x1ff0`）、`12.14D`→`870`（`0x3660`），往返重复精度 100%，全程预览保持 `30fps`；关闭预览自动归位 DAC `0`。不支持 `AUTO`/`CONTINUOUS_*` 自动对焦、AF 区域选择、AE 锁定与手动 ISO/快门模式（`aeAvailableModes=[1]`、`aeLockAvailable=false`）。
-- **前置摄像头（4.19 defconfig 显示为 GC5035 5MP）尚未移植**：当前只上报 1 个后置摄像头（`Number of camera devices: 1`）。
+- **前置摄像头（GC5035 5MP）状态**：内核驱动、双摄 media 路由、前摄 `1296×972` 预览 30 fps 出流（`camsv2` `errors=0 recover=0`）、跨重启自动加载与前后摄切换均已真机验证（`Number of camera devices: 2`，前摄 `Facing: Front, Orientation: 270`、光圈 `2.2`、焦距 `2.23 mm`）。前摄为定焦（无 VCM，`af_modes=[OFF]`、`minFocusDistance=0`）。**前摄预览的左右镜像/旋转肉眼观感与前摄 JPEG 成片方向尚未肉眼确认**（测试遵守隐私约束未拍用户、未存图）。详见 [前置相机 GC5035 对齐专项报告](../../../Documentation/dandelion/front-camera-gc5035-alignment.md)。注意 libcamera 分配 Android `cameraId`（`"0"`/`"1"`）顺序取决于子设备异步绑定顺序，请按 `LENS_FACING` 判断前后摄而非写死 ID。
+- **AWB / CCM 4.19 标定候选未设为默认**：离线已从 4.19 提取 6 节点 AWB locus 与 CCM，但由于夜间室内场景过暗且未完成白天适度光照 A/B，默认 `hi1337.yaml` 仍保持已验证的曝光/增益参数基线。
 
-### 重启后持久化验证摘要（2026-12-31 真机实测）
+### 前置 GC5035 启用后的真机持久与干净构建验证（2027-01-01 真机实测）
 
-- 内核 `boot` 分区（`/dev/block/mmcblk0p33`）持久为 SHA-256 `06b9880d32ce60cc3182746599341f225bdd940236a4f20b76e071f07c4bf43c`，`recovery`（`/dev/block/mmcblk0p2`）始终为未改动的 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551`。
+- 当前双摄持久内核 `boot` 分区 SHA-256 为 `c167d8919ac41ed813f8b43eb15084653be85c0c2476aac3ce778ac51a460c86`（ramdisk/tail/cmdline 与基线一致），`recovery` 分区始终为 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 未改动。
+- 重启后零手动 `insmod` / `chown`：前摄自动加载绑定、2 摄像头在线（`Front Orientation: 270` / `Back Orientation: 0`）；前摄预览 `live_fps_30`（`camsv2` 4s `done` 增量 124，`errors=0`），切换后摄 30 fps 且手动对焦 DAC `0/511/870` 精确、后摄 JPEG `286,773 B`（`valid=true`、`EXIF tag=1 fnum=2.2 focal=3.43`），再切回前摄仍 `live_fps_30`；关闭 App 后 VCM DAC 归 0、前摄进入 `suspended`、0 新增墓碑。
+- 手机持久 `ipa_soft_simple.so`（含 `CameraSensorHelperGc5035`，真机双摄测试通过）SHA-256：`32721cce7baf48fa9862e4ed6eea50cb65eb684099a23c4c538409177c96d9dd`。
+- **纯上游可复现干净构建核验（离线通过）**：从纯上游提交 `8cc8d955` + 本仓库最新 `dandelion-libcamera.patch` 在全新 `DAND_WORK` 执行本目录原版 `setup_workdir.sh` 全量干净构建，`rc=0` 一次通过。在与 Clean13 完全相同的绝对构建路径下重编时，4 个库中的 3 个非 IPA 库与真机已验证的 Clean13 **逐字节完全相同**（SHA 相等断言 `True`）：
+  - `libcamera-base.so`：`5d1d3aeabf45bc8fa8a17363a33253839e896800dafeddd511178a7fb9a57eaf`（与 Clean13 相同）
+  - `libcamera.so`：`2969d05f8a0d0b4acbf957f0e4c4eb4a1df37e1ce8bccf13d8e48ebfcca88cfb`（与 Clean13 相同）
+  - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`0f8741831190cf6464d1a8164a170237fb3f708651c931a4dfdc591840d7640e`（与 Clean13 相同）
+  - `ipa_soft_simple.so`：在 Clean13 原构建路径下干净重编（含 Gc5035 helper）SHA 为 `7c5d9e0ecba1ff635062a004cfd276d076c21c4cc6475b388d6635ae3ab3ede2`（471,976 B）；手机上持久安装并真机双摄验证通过的 IPA（同一份源码、在 `libcamera-work` 路径下构建，因 ELF 内嵌 `__FILE__` 绝对路径不同导致对齐与 build-id 不同）SHA 为 `32721cce7baf48fa9862e4ed6eea50cb65eb684099a23c4c538409177c96d9dd`（472,008 B）。这从二进制层面证明新补丁相对 Clean13 **只改动了 IPA 中的 `camera_sensor_helper.cpp`**。
+
+### 历史参考：后摄单摄 Clean13 重启持久化验证摘要（2026-12-31 真机实测）
+
+- 单后摄时期 `boot` 分区 SHA-256 为 `06b9880d32ce60cc3182746599341f225bdd940236a4f20b76e071f07c4bf43c`，`recovery`（`/dev/block/mmcblk0p2`）始终为未改动的 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551`。
 - 通过 `/vendor/bin/zz930-reboot-android` 正常热重启（97.3 s 回到 Android）后，4 个 `.so` 库、YAML 配置、`.rc` 与 `zz930hal-prep.sh` 全部按原 SHA-256 保留；`/dev/v4l-subdev0..3` 自动为 `root:cameraserver 0660`。
 - 重启后完整相机流程全部通过：1280×960 预览 30 fps → 对焦三档芯片 DAC 回读 `0 / 511 / 870` → 1280 JPEG（`valid=true`，EXIF `tag=1`）→ 切 13MP 预览（`4200×3120`）→ 13MP JPEG（约 4.44 MB，`valid=true`）→ 切回 1280 恢复 30 fps → 关闭 App 后 VCM DAC 自动归 `0`；libcamera 0 错误，全程无新增 tombstone；Wi-Fi 开机自动重连、蓝牙 `state: ON`、GNSS 服务 `running`。
 - 仓库 `userspace/hal/camera/setup_workdir.sh` 在干净目录（含本补丁第 10 项生命周期修复）从零构建并部署、验证的 4 个 `.so` SHA-256：

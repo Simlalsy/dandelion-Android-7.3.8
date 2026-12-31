@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# HI1337 (Redmi 9A / dandelion main rear sensor) tuning for libcamera
+# ipa_simple (software ISP, mode: cpu), derived offline from stock 4.19
+# artifacts where confirmed; conservative libcamera defaults elsewhere.
+#
+# Evidence summary (see REPORT.md for file offsets):
+#   - hynix_hi1337_i_tuning.so (stock vendor, Android 11 V12.5.21.0)
+#     getAENVRAM<hynix_hi1337_i, CAM_SCENARIO_T0>():
+#       AE_NVRAM_T[0x00] = 1128  (1.102x Q10, u4MinGain)
+#       AE_NVRAM_T[0x04] = 16384 (16.0x  Q10, u4MaxGain)  -> againMax: 16.0
+#       AE_NVRAM_T[0xa4] = 240   (u4OverExpThres)         -> highlightLevel: 240/255
+#       AE_NVRAM_T[0x2b8] = 50   (u4AETarget, T0/T1/T3..T6; T2 capture = 40)
+#                                                          -> target: 50/255
+#   - Hi1337 analogue gain: 64 = 1.0x, step 4 codes = 1/16x, max 1024 = 16.0x
+#     (CameraSensorHelperHi1337, camera_sensor_helper.cpp:523-545; stock
+#      kernel driver GAIN_MIN=64, GAIN_STEP=4, GAIN_MAX=1024) -> againStep 0.0625
+#   - blackLevel 3072 is the live-measured baseline on the phone
+#     (IPASoftBL "Auto-set black level: 3/64" -> 12/255 -> 12 << 8 = 3072),
+#     NOT a value read from the 4.19 tuning blob (OBC table not decoded).
+#
+# Only keys that are effective in software_isp mode "cpu" are present:
+#   - Adjust: has no effect here (srgb/toneKnee/displayContrast are GPU/EGL only);
+#     gamma/contrast are driven at runtime through controls.
+#   - Ccm/Lsc are intentionally omitted: CCM/LSC tables were not decoded from
+#     stock 4.19 and Lsc is not consumed by the CPU debayer.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      # 16-bit tuning scale: blc.cpp does blackLevel >> 8 -> 8-bit level 12
+      # (= 48/1024 in RAW10). Pinning stops the histogram auto-guess from
+      # moving black with scene content (which skews AWB ratios and AGC mean).
+      blackLevel: 3072
+  - Awb:
+      # No custom grey locus / unitGain: the stock AWB_NVRAM_T gain tables are
+      # Q9 fixed point (512 = 1.0x) but their CT-to-tuple mapping was not
+      # confirmed, so keep the built-in grey-world + zone refinement defaults.
+      # Defaults: warmth 0.0, band 0.12, greyThreshold 0.15, darkLevel 0.03,
+      # speed 0.5, flareCompensation 0.0, no locus.
+  - Adjust:
+      # Defaults only (contrast 1.0, saturation 1.0, power transfer, toneKnee 0.6).
+  - Agc:
+      # Stock MTK u4AETarget = 50 (8-bit scale) = 50/255.
+      target: 0.19607843
+      # Stock MTK u4OverExpThres = 240 (8-bit scale) = 240/255.
+      highlightLevel: 0.94117647
+      # Stock MTK u4MaxGain = 16384 Q10 = 16.0x = sensor GAIN_MAX 1024 / 64.
+      againMax: 16.0
+      # Exact analogue gain step of HI1337: 4 gain codes / 64 = 0.0625x.
+      againStep: 0.0625
+      # Unconfirmed MTK values left at libcamera defaults:
+      #   tolerance 0.08, speed 0.8, maxStep 2.0, rampFrames 0, settleFrames 6,
+      #   highlightFraction 0.03, digitalGainMax 4.0, initialExposureTime 0.02,
+      #   colorHighlightFraction 0.0 (colour guard off).
+...

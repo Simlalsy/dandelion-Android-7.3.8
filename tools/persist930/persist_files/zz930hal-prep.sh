@@ -28,6 +28,14 @@ if [ -e /sys/class/leds/sy7803:torch/brightness ]; then
     logp "PREP_TORCH_LED_PERM $(stat -c '%u:%g %a' /sys/class/leds/sy7803:torch/brightness 2>/dev/null)"
 fi
 
+
+for d in /dev/v4l-subdev*; do
+    [ -e "$d" ] || continue
+    chown 0:1047 "$d" 2>/dev/null || true
+    chmod 0660 "$d" 2>/dev/null || true
+done
+logp "PREP_V4L_SUBDEV_PERMS $(ls -ln /dev/v4l-subdev* 2>/dev/null | tr '\n' ';')"
+
 if [ -e /sys/class/backlight/14014000.dsi.0/brightness ]; then
     chown 0:1000 /sys/class/backlight/14014000.dsi.0/brightness 2>&1 || true
     chmod 0664 /sys/class/backlight/14014000.dsi.0/brightness 2>&1 || true

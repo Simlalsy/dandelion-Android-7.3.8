@@ -2192,6 +2192,13 @@
 
 				port@0 {
 					reg = < 0x00 >;
+
+					i3cam_seninf_ep: endpoint {
+						remote-endpoint = < &i3cam_sensor_ep >;
+						bus-type = < 4 >;
+						clock-lanes = < 2 >;
+						data-lanes = < 1 3 0 4 >;
+					};
 				};
 
 				port@1 {

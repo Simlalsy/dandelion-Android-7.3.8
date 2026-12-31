@@ -97,6 +97,7 @@ static INT32 num_bind_process;
 static pid_t bind_pid[MAX_BIND_PROCESS];
 static P_WCN_CORE_DUMP_T g_core_dump;
 static P_STP_DBG_CPUPCR_T g_stp_dbg_cpupcr;
+static INT32 g_dbg_nl_registered;
 
 static VOID stp_dbg_core_dump_timeout_handler(timer_handler_arg arg);
 static VOID stp_dbg_dump_emi_timeout_handler(timer_handler_arg arg);
@@ -236,13 +237,13 @@ static _osal_inline_ P_WCN_CORE_DUMP_T stp_dbg_core_dump_init(UINT32 timeout)
 static _osal_inline_ INT32 stp_dbg_core_dump_deinit(P_WCN_CORE_DUMP_T dmp)
 {
 	if (dmp) {
+		osal_timer_stop_sync(&dmp->dmp_timer);
+		osal_timer_stop_sync(&dmp->dmp_emi_timer);
 		if (dmp->p_head != NULL) {
 			osal_free(dmp->p_head);
 			dmp->p_head = NULL;
 		}
 		osal_sleepable_lock_deinit(&dmp->dmp_lock);
-		osal_timer_stop(&dmp->dmp_timer);
-		osal_timer_stop(&dmp->dmp_emi_timer);
 		osal_free(dmp);
 		dmp = NULL;
 	}
@@ -253,6 +254,7 @@ static _osal_inline_ INT32 stp_dbg_core_dump_deinit(P_WCN_CORE_DUMP_T dmp)
 INT32 stp_dbg_core_dump_deinit_gcoredump(VOID)
 {
 	stp_dbg_core_dump_deinit(g_core_dump);
+	g_core_dump = NULL;
 	return 0;
 }
 
@@ -1584,20 +1586,30 @@ VOID stp_dbg_nl_init(VOID)
 
 	}
 #endif
+	if (g_dbg_nl_registered)
+		return;
 	osal_sleepable_lock_init(&g_dbg_nl_lock);
-	if (genl_register_family(&stp_dbg_gnl_family) != 0)
+	if (genl_register_family(&stp_dbg_gnl_family) != 0) {
 		STP_DBG_PR_ERR("%s(): GE_NELINK family registration fail\n", __func__);
+		osal_sleepable_lock_deinit(&g_dbg_nl_lock);
+	} else {
+		g_dbg_nl_registered = 1;
+	}
 }
 
 VOID stp_dbg_nl_deinit(VOID)
 {
 	int i;
 
+	if (!g_dbg_nl_registered)
+		return;
+
 	num_bind_process = 0;
 	for (i = 0; i < MAX_BIND_PROCESS; i++)
 		bind_pid[i] = 0;
 	genl_unregister_family(&stp_dbg_gnl_family);
 	osal_sleepable_lock_deinit(&g_dbg_nl_lock);
+	g_dbg_nl_registered = 0;
 }
 
 static INT32 stp_dbg_nl_bind(struct sk_buff *skb, struct genl_info *info)
@@ -2554,17 +2566,28 @@ ERR_EXIT1:
 
 INT32 stp_dbg_deinit(MTKSTP_DBG_T *stp_dbg)
 {
-	stp_dbg_core_dump_deinit(g_core_dump);
+	stp_dbg_core_dump_deinit_gcoredump();
 
 	stp_dbg_cpupcr_deinit(g_stp_dbg_cpupcr);
+	g_stp_dbg_cpupcr = NULL;
 
 	/* unbind with netlink */
 	stp_dbg_nl_deinit();
 
-	if (stp_dbg->logsys)
-		vfree(stp_dbg->logsys);
-
-	kfree(stp_dbg);
+	if (stp_dbg) {
+		if (!IS_ERR_OR_NULL(stp_dbg->logsys)) {
+			cancel_work_sync(&stp_dbg->logsys->dump_work);
+			if (stp_dbg->logsys->dump_queue != NULL &&
+			    stp_dbg->logsys->dump_queue != (MTKSTP_LOG_ENTRY_T *)STP_MAGIC_NUM) {
+				vfree(stp_dbg->logsys->dump_queue);
+				stp_dbg->logsys->dump_queue = NULL;
+			}
+			vfree(stp_dbg->logsys);
+		}
+		if (g_stp_dbg == stp_dbg)
+			g_stp_dbg = NULL;
+		kfree(stp_dbg);
+	}
 
 	return 0;
 }

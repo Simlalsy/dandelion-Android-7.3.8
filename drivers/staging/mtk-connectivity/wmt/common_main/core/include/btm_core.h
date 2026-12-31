@@ -120,6 +120,7 @@ INT32 stp_btm_notify_coredump_timeout_wq(MTKSTP_BTM_T *stp_btm);
 INT32 stp_btm_notify_assert_timeout_wq(MTKSTP_BTM_T *stp_btm);
 INT32 stp_btm_notify_wmt_dmp_wq(MTKSTP_BTM_T *stp_btm);
 INT32 stp_btm_notify_emi_dump_end(MTKSTP_BTM_T *stp_btm);
+VOID stp_btm_quiesce(MTKSTP_BTM_T *btm);
 INT32 stp_btm_deinit(MTKSTP_BTM_T *stp_btm);
 INT32 stp_btm_reset_btm_wq(MTKSTP_BTM_T *stp_btm);
 

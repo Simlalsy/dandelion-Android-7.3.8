@@ -63,6 +63,8 @@ static int nt36525b_dijing_prepare(struct drm_panel *panel)
 	ret = gpiod_direction_output(ctx->reset_gpio, 0);
 	if (ret)
 		return ret;
+	if (nvt_ts_panel_unprepared)
+		nvt_ts_panel_unprepared();
 	msleep(5);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	msleep(10);

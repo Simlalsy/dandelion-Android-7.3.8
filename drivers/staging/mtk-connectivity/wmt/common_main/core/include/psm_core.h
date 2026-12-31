@@ -237,7 +237,8 @@ INT32 stp_psm_disable_by_tx_rx_density(MTKSTP_PSM_T *stp_psm, INT32 dir, INT32 l
 ********************************************************************************
 */
 /*stp-psm external function*/
-INT32 stp_psm_notify_stp(MTKSTP_PSM_T *stp_psm, const MTKSTP_PSM_ACTION_T action);
+ULONG stp_psm_request_id(VOID);
+INT32 stp_psm_notify_stp(MTKSTP_PSM_T *stp_psm, const MTKSTP_PSM_ACTION_T action, ULONG id);
 INT32 stp_psm_notify_wmt_wakeup(MTKSTP_PSM_T *stp_psm);
 INT32 stp_psm_notify_wmt_sleep(MTKSTP_PSM_T *stp_psm);
 
@@ -253,6 +254,7 @@ INT32 stp_psm_reset(MTKSTP_PSM_T *stp_psm);
 INT32 stp_psm_disable(MTKSTP_PSM_T *stp_psm);
 INT32 stp_psm_enable(MTKSTP_PSM_T *stp_psm, INT32 idle_time_to_sleep);
 struct mtk_stp_psm *stp_psm_init(void);
+VOID stp_psm_quiesce(MTKSTP_PSM_T *psm);
 INT32 stp_psm_deinit(MTKSTP_PSM_T *stp_psm);
 MTK_WCN_BOOL mtk_wcn_stp_psm_dbg_level(INT32 dbglevel);
 INT32 stp_psm_sleep_for_thermal(MTKSTP_PSM_T *stp_psm);

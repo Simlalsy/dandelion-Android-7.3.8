@@ -104,6 +104,27 @@ struct assert_work_st {
 
 static struct assert_work_st wmt_assert_work;
 
+enum wmt_lib_init_part {
+	WMT_LIB_PART_HIST_WMTD = 1U << 0,
+	WMT_LIB_PART_HIST_WORKER = 1U << 1,
+	WMT_LIB_PART_THREAD_MAIN = 1U << 2,
+	WMT_LIB_PART_WORKER_TIMER = 1U << 3,
+	WMT_LIB_PART_WORKER_WORK = 1U << 4,
+	WMT_LIB_PART_THREAD_WORKER = 1U << 5,
+	WMT_LIB_PART_UTC_TIMER = 1U << 6,
+	WMT_LIB_PART_UTC_WORK = 1U << 7,
+	WMT_LIB_PART_CORE = 1U << 8,
+	WMT_LIB_PART_QUEUES = 1U << 9,
+	WMT_LIB_PART_PLAT = 1U << 10,
+	WMT_LIB_PART_PS = 1U << 11,
+	WMT_LIB_PART_ASSERT_WORK = 1U << 12,
+	WMT_LIB_PART_IDC = 1U << 13,
+	WMT_LIB_PART_CONF = 1U << 14,
+};
+
+/* bitmask of init stages that own a live resource */
+static UINT32 g_wmt_lib_init_parts;
+
 static INT32 g_bt_no_acl_link = 1;
 static INT32 g_bt_no_br_acl_link = 1;
 static atomic_t g_AdieWorkable = ATOMIC_INIT(1);
@@ -139,6 +160,12 @@ static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action);
 #endif
 
 static MTK_WCN_BOOL wmt_lib_put_op(P_OSAL_OP_Q pOpQ, P_OSAL_OP pLxOp);
+static VOID wmt_lib_finish_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp, INT32 iResult, MTK_WCN_BOOL fgNotify);
+static UINT32 wmt_lib_worker_begin_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp);
+static VOID wmt_lib_worker_end_op(P_DEV_WMT pWmtDev);
+static P_OSAL_OP wmt_lib_take_current_op_ref(P_DEV_WMT pWmtDev);
+static P_OSAL_OP wmt_lib_take_worker_op_ref(P_DEV_WMT pWmtDev);
+static VOID wmt_lib_drop_running_op_ref(P_DEV_WMT pWmtDev, P_OSAL_OP pOp);
 
 static P_OSAL_OP wmt_lib_get_op(P_OSAL_OP_Q pOpQ);
 
@@ -291,15 +318,24 @@ INT32 wmt_lib_init(VOID)
 	/* 1. create: static allocation with zero initialization */
 	pDevWmt = &gDevWmt;
 	osal_memset(&gDevWmt, 0, sizeof(gDevWmt));
+	g_wmt_lib_init_parts = 0;
+	spin_lock_init(&pDevWmt->op_lock);
+	spin_lock_init(&pDevWmt->worker_state_lock);
 	if (wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC) {
 		iRet = wmt_conf_read_file();
 		if (iRet) {
 			WMT_ERR_FUNC("read wmt config file fail(%d)\n", iRet);
-			return -1;
+			iRet = -1;
+			goto init_fail;
 		}
+		g_wmt_lib_init_parts |= WMT_LIB_PART_CONF;
 	}
 	osal_op_history_init(&pDevWmt->wmtd_op_history, 16);
+	if (pDevWmt->wmtd_op_history.queue)
+		g_wmt_lib_init_parts |= WMT_LIB_PART_HIST_WMTD;
 	osal_op_history_init(&pDevWmt->worker_op_history, 8);
+	if (pDevWmt->worker_op_history.queue)
+		g_wmt_lib_init_parts |= WMT_LIB_PART_HIST_WORKER;
 
 	pThread = &gDevWmt.thread;
 
@@ -310,15 +346,24 @@ INT32 wmt_lib_init(VOID)
 	iRet = osal_thread_create(pThread);
 	if (iRet) {
 		WMT_ERR_FUNC("osal_thread_create(0x%p) fail(%d)\n", pThread, iRet);
-		return -2;
+		iRet = -2;
+		goto init_fail;
 	}
+	g_wmt_lib_init_parts |= WMT_LIB_PART_THREAD_MAIN;
 
 	/* create worker timer */
 	gDevWmt.worker_timer.timeoutHandler = wmt_lib_wmtd_worker_thread_timeout_handler;
 	gDevWmt.worker_timer.timeroutHandlerData = 0;
-	osal_timer_create(&gDevWmt.worker_timer);
+	iRet = osal_timer_create(&gDevWmt.worker_timer);
+	if (iRet) {
+		WMT_ERR_FUNC("osal_timer_create(worker 0x%p) fail(%d)\n", &gDevWmt.worker_timer, iRet);
+		iRet = -2;
+		goto init_fail;
+	}
+	g_wmt_lib_init_parts |= WMT_LIB_PART_WORKER_TIMER;
 	pWorkerThread = &gDevWmt.worker_thread;
 	INIT_WORK(&pDevWmt->wmtd_worker_thread_work, wmt_lib_wmtd_worker_thread_work_handler);
+	g_wmt_lib_init_parts |= WMT_LIB_PART_WORKER_WORK;
 
 	/* Create wmtd_worker thread */
 	osal_strncpy(pWorkerThread->threadName, "mtk_wmtd_worker", sizeof(pWorkerThread->threadName));
@@ -327,14 +372,28 @@ INT32 wmt_lib_init(VOID)
 	iRet = osal_thread_create(pWorkerThread);
 	if (iRet) {
 		WMT_ERR_FUNC("osal_thread_create(0x%p) fail(%d)\n", pWorkerThread, iRet);
-		return -2;
+		iRet = -2;
+		goto init_fail;
 	}
+	g_wmt_lib_init_parts |= WMT_LIB_PART_THREAD_WORKER;
 
 	/* init timer */
 	pDevWmt->utc_sync_timer.timeoutHandler = wmt_lib_utc_sync_timeout_handler;
-	osal_timer_create(&pDevWmt->utc_sync_timer);
-	osal_timer_start(&pDevWmt->utc_sync_timer, UTC_SYNC_TIME);
+	iRet = osal_timer_create(&pDevWmt->utc_sync_timer);
+	if (iRet) {
+		WMT_ERR_FUNC("osal_timer_create(utc 0x%p) fail(%d)\n", &pDevWmt->utc_sync_timer, iRet);
+		iRet = -2;
+		goto init_fail;
+	}
+	g_wmt_lib_init_parts |= WMT_LIB_PART_UTC_TIMER;
 	INIT_WORK(&pDevWmt->utcSyncWorker, wmt_lib_utc_sync_worker_handler);
+	g_wmt_lib_init_parts |= WMT_LIB_PART_UTC_WORK;
+	iRet = osal_timer_start(&pDevWmt->utc_sync_timer, UTC_SYNC_TIME);
+	if (iRet) {
+		WMT_ERR_FUNC("osal_timer_start(utc 0x%p) fail(%d)\n", &pDevWmt->utc_sync_timer, iRet);
+		iRet = -2;
+		goto init_fail;
+	}
 
 	/* 2. initialize */
 	/* Initialize wmt_core */
@@ -342,8 +401,10 @@ INT32 wmt_lib_init(VOID)
 	iRet = wmt_core_init();
 	if (iRet) {
 		WMT_ERR_FUNC("wmt_core_init() fail(%d)\n", iRet);
-		return -1;
+		iRet = -1;
+		goto init_fail;
 	}
+	g_wmt_lib_init_parts |= WMT_LIB_PART_CORE;
 
 	/* Initialize WMTd Thread Information: Thread */
 	osal_event_init(&pDevWmt->rWmtdWq);
@@ -390,6 +451,7 @@ INT32 wmt_lib_init(VOID)
 
 	osal_signal_init(&pDevWmt->cmdResp);
 	osal_event_init(&pDevWmt->cmdReq);
+	g_wmt_lib_init_parts |= WMT_LIB_PART_QUEUES;
 	/* initialize platform resources */
 
 	if (gDevWmt.rWmtGenConf.cfgExist != 0) {
@@ -417,28 +479,34 @@ INT32 wmt_lib_init(VOID)
 
 	if (iRet) {
 		WMT_ERR_FUNC("wmt_plat_init() fail(%d)\n", iRet);
-		return -3;
+		iRet = -3;
+		goto init_fail;
 	}
+	g_wmt_lib_init_parts |= WMT_LIB_PART_PLAT;
 
 #if CFG_WMT_PS_SUPPORT
 	iRet = wmt_lib_ps_init();
 	if (iRet) {
 		WMT_ERR_FUNC("wmt_lib_ps_init() fail(%d)\n", iRet);
-		return -4;
+		iRet = -4;
+		goto init_fail;
 	}
+	g_wmt_lib_init_parts |= WMT_LIB_PART_PS;
 #endif
 
 	/* 3. start: start running mtk_wmtd */
 	iRet = osal_thread_run(pThread);
 	if (iRet) {
 		WMT_ERR_FUNC("osal_thread_run(wmtd 0x%p) fail(%d)\n", pThread, iRet);
-		return -5;
+		iRet = -5;
+		goto init_fail;
 	}
 
 	iRet = osal_thread_run(pWorkerThread);
 	if (iRet) {
 		WMT_ERR_FUNC("osal_thread_run(worker 0x%p) fail(%d)\n", pWorkerThread, iRet);
-		return -5;
+		iRet = -5;
+		goto init_fail;
 	}
 	/*4. register irq callback to WMT-PLAT */
 	wmt_plat_irq_cb_reg(wmt_lib_ps_irq_cb);
@@ -457,13 +525,21 @@ INT32 wmt_lib_init(VOID)
 #endif
 
 #if CFG_WMT_LTE_COEX_HANDLING
-	wmt_idc_init();
+	iRet = wmt_idc_init();
+	if (iRet == 0)
+		g_wmt_lib_init_parts |= WMT_LIB_PART_IDC;
 #endif
 
 	INIT_WORK(&(wmt_assert_work.work), wmt_lib_assert_work_cb);
+	g_wmt_lib_init_parts |= WMT_LIB_PART_ASSERT_WORK;
 
 	WMT_DBG_FUNC("init success\n");
 	return 0;
+
+init_fail:
+	WMT_ERR_FUNC("init fail(%d), rolling back completed stages\n", iRet);
+	(void)wmt_lib_deinit();
+	return iRet;
 }
 
 
@@ -471,113 +547,124 @@ INT32 wmt_lib_deinit(VOID)
 {
 	INT32 iRet;
 	P_DEV_WMT pDevWmt;
-	P_OSAL_THREAD pThread;
-	P_OSAL_THREAD pWorkerThread;
+	UINT32 parts;
 	INT32 i;
 	INT32 iResult;
 	struct vendor_patch_table *table = &(gDevWmt.patch_table);
 
 	pDevWmt = &gDevWmt;
-	pThread = &gDevWmt.thread;
-	pWorkerThread = &gDevWmt.worker_thread;
+	parts = g_wmt_lib_init_parts;
 	iResult = 0;
 
-	/* stop->deinit->destroy */
-
-	/* 1. stop: stop running mtk_wmtd */
-	iRet = osal_thread_stop(pThread);
-	if (iRet) {
-		WMT_ERR_FUNC("osal_thread_stop(0x%p) fail(%d)\n", pThread, iRet);
-		iResult += 1;
+	/* The launcher registers the PM notifier before wmt_lib_init(). */
+	mtk_wcn_consys_hw_quiesce();
+	if (parts == 0) {
+		osal_memset(&gDevWmt, 0, sizeof(gDevWmt));
+		return 0;
 	}
 
-	iRet = osal_thread_stop(pWorkerThread);
-	if (iRet) {
-		WMT_ERR_FUNC("osal_thread_stop(0x%p) fail(%d)\n", pWorkerThread, iRet);
-		iResult += 1;
+	mtk_wcn_stp_quiesce();
+	if (parts & WMT_LIB_PART_UTC_TIMER)
+		osal_timer_stop_sync(&pDevWmt->utc_sync_timer);
+	if (parts & WMT_LIB_PART_UTC_WORK)
+		cancel_work_sync(&pDevWmt->utcSyncWorker);
+	if (parts & WMT_LIB_PART_ASSERT_WORK)
+		cancel_work_sync(&wmt_assert_work.work);
+
+	/* stop->deinit->destroy */
+	if (parts & WMT_LIB_PART_THREAD_MAIN) {
+		iRet = osal_thread_destroy(&gDevWmt.thread);
+		if (iRet) {
+			WMT_ERR_FUNC("osal_thread_destroy(wmtd 0x%p) fail(%d)\n", &gDevWmt.thread, iRet);
+			iResult += 16;
+		}
+	}
+	if (parts & WMT_LIB_PART_THREAD_WORKER) {
+		iRet = osal_thread_destroy(&gDevWmt.worker_thread);
+		if (iRet) {
+			WMT_ERR_FUNC("osal_thread_destroy(worker 0x%p) fail(%d)\n",
+				     &gDevWmt.worker_thread, iRet);
+			iResult += 32;
+		}
+	}
+
+	/* Worker thread can arm its timer, so quiesce it after the thread is gone. */
+	if (parts & WMT_LIB_PART_WORKER_TIMER)
+		osal_timer_stop_sync(&pDevWmt->worker_timer);
+	if (parts & WMT_LIB_PART_WORKER_WORK)
+		cancel_work_sync(&pDevWmt->wmtd_worker_thread_work);
+
+	/* History producers are stopped; release their buffers. */
+	if (parts & WMT_LIB_PART_HIST_WMTD) {
+		cancel_work_sync(&pDevWmt->wmtd_op_history.dump_work);
+		kfree(pDevWmt->wmtd_op_history.dump_ring_buffer.base);
+		kfree(pDevWmt->wmtd_op_history.queue);
+	}
+	if (parts & WMT_LIB_PART_HIST_WORKER) {
+		cancel_work_sync(&pDevWmt->worker_op_history.dump_work);
+		kfree(pDevWmt->worker_op_history.dump_ring_buffer.base);
+		kfree(pDevWmt->worker_op_history.queue);
 	}
 
 	/* 2. deinit: */
 
 #if CFG_WMT_PS_SUPPORT
-	iRet = wmt_lib_ps_deinit();
-	if (iRet) {
-		WMT_ERR_FUNC("wmt_lib_ps_deinit fail(%d)\n", iRet);
-		iResult += 2;
+	if (parts & WMT_LIB_PART_PS) {
+		iRet = wmt_lib_ps_deinit();
+		if (iRet) {
+			WMT_ERR_FUNC("wmt_lib_ps_deinit fail(%d)\n", iRet);
+			iResult += 2;
+		}
 	}
 #endif
 
-	iRet = wmt_plat_deinit();
-	if (iRet) {
-		WMT_ERR_FUNC("wmt_plat_deinit fail(%d)\n", iRet);
-		iResult += 4;
+	if (parts & WMT_LIB_PART_PLAT) {
+		iRet = wmt_plat_deinit();
+		if (iRet) {
+			WMT_ERR_FUNC("wmt_plat_deinit fail(%d)\n", iRet);
+			iResult += 4;
+		}
 	}
 
-	osal_event_deinit(&pDevWmt->cmdReq);
-	osal_signal_deinit(&pDevWmt->cmdResp);
+	if (parts & WMT_LIB_PART_QUEUES) {
+		osal_event_deinit(&pDevWmt->cmdReq);
+		osal_signal_deinit(&pDevWmt->cmdResp);
 
-	/* de-initialize stp resources */
-	osal_event_deinit(&pDevWmt->rWmtRxWq);
+		/* de-initialize stp resources */
+		osal_event_deinit(&pDevWmt->rWmtRxWq);
 
-	for (i = 0; i < WMT_OP_BUF_SIZE; i++)
-		osal_signal_deinit(&(pDevWmt->arQue[i].signal));
+		for (i = 0; i < WMT_OP_BUF_SIZE; i++)
+			osal_signal_deinit(&(pDevWmt->arQue[i].signal));
 
-	osal_sleepable_lock_deinit(&pDevWmt->rFreeOpQ.sLock);
-	osal_sleepable_lock_deinit(&pDevWmt->rActiveOpQ.sLock);
-	osal_sleepable_lock_deinit(&pDevWmt->rWorkerOpQ.sLock);
-	osal_sleepable_lock_deinit(&pDevWmt->power_lock);
-	osal_sleepable_lock_deinit(&pDevWmt->mpu_lock);
-	osal_sleepable_lock_deinit(&pDevWmt->idc_lock);
-	osal_sleepable_lock_deinit(&pDevWmt->wlan_lock);
-	osal_sleepable_lock_deinit(&pDevWmt->assert_lock);
-	osal_sleepable_lock_deinit(&pDevWmt->psm_lock);
+		osal_sleepable_lock_deinit(&pDevWmt->rFreeOpQ.sLock);
+		osal_sleepable_lock_deinit(&pDevWmt->rActiveOpQ.sLock);
+		osal_sleepable_lock_deinit(&pDevWmt->rWorkerOpQ.sLock);
+		osal_sleepable_lock_deinit(&pDevWmt->power_lock);
+		osal_sleepable_lock_deinit(&pDevWmt->mpu_lock);
+		osal_sleepable_lock_deinit(&pDevWmt->idc_lock);
+		osal_sleepable_lock_deinit(&pDevWmt->wlan_lock);
+		osal_sleepable_lock_deinit(&pDevWmt->assert_lock);
+		osal_sleepable_lock_deinit(&pDevWmt->psm_lock);
 
-	for (i = 0; i < WMT_LIB_DMP_SLOT; i++)
-		osal_sleepable_lock_deinit(&(pDevWmt->state_dmp_req.consys_ops[i].lock));
+		for (i = 0; i < WMT_LIB_DMP_SLOT; i++)
+			osal_sleepable_lock_deinit(&(pDevWmt->state_dmp_req.consys_ops[i].lock));
 
-	osal_event_deinit(&pDevWmt->rWmtdWq);
-	osal_event_deinit(&pDevWmt->rWmtdWorkerWq);
+		osal_event_deinit(&pDevWmt->rWmtdWq);
+		osal_event_deinit(&pDevWmt->rWmtdWorkerWq);
+	}
 
 	for (i = 0; i < WMTDRV_TYPE_ANT; i++) {
 		kfree(pDevWmt->pWmtRomPatchInfo[i]);
 		pDevWmt->pWmtRomPatchInfo[i] = NULL;
 	}
 
-	iRet = wmt_core_deinit();
-	if (iRet) {
-		WMT_ERR_FUNC("wmt_core_deinit fail(%d)\n", iRet);
-		iResult += 8;
+	if (parts & WMT_LIB_PART_CORE) {
+		iRet = wmt_core_deinit();
+		if (iRet) {
+			WMT_ERR_FUNC("wmt_core_deinit fail(%d)\n", iRet);
+			iResult += 8;
+		}
 	}
-
-	/* 3. destroy */
-	iRet = osal_thread_destroy(pThread);
-	if (iRet) {
-		WMT_ERR_FUNC("osal_thread_stop(0x%p) fail(%d)\n", pThread, iRet);
-		iResult += 16;
-	}
-
-	iRet = osal_thread_destroy(pWorkerThread);
-	if (iRet) {
-		WMT_ERR_FUNC("osal_thread_stop(0x%p) fail(%d)\n", pWorkerThread, iRet);
-		iResult += 32;
-	}
-
-	iRet = wmt_conf_deinit();
-	if (iRet) {
-		WMT_ERR_FUNC("wmt_conf_deinit fail(%d)\n", iRet);
-		iResult += 64;
-	}
-
-	osal_memset(&gDevWmt, 0, sizeof(gDevWmt));
-#if 0
-#ifdef MTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT
-	mtk_wcn_wmt_exp_deinit();
-#endif
-#endif
-
-#if CFG_WMT_LTE_COEX_HANDLING
-	wmt_idc_deinit();
-#endif
 
 	if (table->active_version != NULL) {
 		for (i = 0; i < table->num; i++) {
@@ -587,6 +674,29 @@ INT32 wmt_lib_deinit(VOID)
 		osal_free(table->active_version);
 		table->active_version = NULL;
 	}
+
+	osal_free(table->patch);
+
+	if (parts & WMT_LIB_PART_CONF) {
+		iRet = wmt_conf_deinit();
+		if (iRet) {
+			WMT_ERR_FUNC("wmt_conf_deinit fail(%d)\n", iRet);
+			iResult += 64;
+		}
+	}
+
+#if CFG_WMT_LTE_COEX_HANDLING
+	if (parts & WMT_LIB_PART_IDC)
+		wmt_idc_deinit();
+#endif
+
+	osal_memset(&gDevWmt, 0, sizeof(gDevWmt));
+	g_wmt_lib_init_parts = 0;
+#if 0
+#ifdef MTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT
+	mtk_wcn_wmt_exp_deinit();
+#endif
+#endif
 
 	return iResult;
 }
@@ -766,6 +876,7 @@ static MTK_WCN_BOOL wmt_lib_ps_action(MTKSTP_PSM_ACTION_T action)
 	lxop->op.opId = WMT_OPID_PWR_SV;
 	lxop->op.au4OpData[0] = action;
 	lxop->op.au4OpData[1] = (SIZE_T) mtk_wcn_stp_psm_notify_stp;
+	lxop->op.au4OpData[2] = stp_psm_request_id();
 	u4Wait = 0;
 	bRet = wmt_lib_put_act_op(lxop);
 	return bRet;
@@ -909,13 +1020,17 @@ static MTK_WCN_BOOL wmt_lib_ps_do_host_awake(VOID)
 static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action)
 {
 	INT32 ret;
+	ULONG id = action == EIRQ ? 0 : stp_psm_request_id();
 	MTK_WCN_BOOL bRet = MTK_WCN_BOOL_FALSE;
 	static DEFINE_RATELIMIT_STATE(_rs, 2 * HZ, 1);
 
 	ret = 0;		/* TODO:[FixMe][George] initial value or compile warning? */
-	/* if(g_block_tx && (action == SLEEP)) */
-	if ((mtk_wcn_stp_coredump_start_get() != 0) && (action == SLEEP)) {
-		ret = mtk_wcn_stp_psm_notify_stp(SLEEP);
+	if (action != EIRQ && wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC &&
+	    (mtk_wcn_stp_coredump_start_get() || mtk_wcn_stp_get_wmt_trg_assert()))
+		return mtk_wcn_stp_psm_notify_stp(ROLL_BACK, id);
+	if (action == SLEEP && wmt_detect_get_chip_type() != WMT_CHIP_TYPE_SOC &&
+	    mtk_wcn_stp_coredump_start_get()) {
+		ret = mtk_wcn_stp_psm_notify_stp(SLEEP, id);
 		return ret;
 	}
 
@@ -923,7 +1038,7 @@ static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action)
 	if (!mtk_wcn_stp_is_ready()) {
 		if (!mtk_wcn_stp_is_sdio_mode()) {
 			WMT_DBG_FUNC("MT662x Not Ready, Dont Send Sleep/Wakeup Command\n");
-			ret = mtk_wcn_stp_psm_notify_stp(ROLL_BACK);
+			ret = mtk_wcn_stp_psm_notify_stp(ROLL_BACK, id);
 		} else {
 			WMT_DBG_FUNC("MT662x Not Ready, SDIO mode, skip EIRQ");
 		}
@@ -935,6 +1050,11 @@ static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action)
 
 		if (!mtk_wcn_stp_is_sdio_mode()) {
 			bRet = wmt_lib_ps_do_sleep();
+			if (!bRet && wmt_detect_get_chip_type() == WMT_CHIP_TYPE_SOC) {
+				if (mtk_wcn_stp_coredump_start_get() || mtk_wcn_stp_get_wmt_trg_assert())
+					return mtk_wcn_stp_psm_notify_stp(ROLL_BACK, id);
+				return -1;
+			}
 			ret = bRet ? 0 : -1;
 			WMT_DBG_FUNC("enable host eirq\n");
 			wmt_plat_eirq_ctrl(PIN_BGF_EINT, PIN_STA_EINT_EN);
@@ -953,13 +1073,13 @@ static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action)
 			}
 
 			if (!ret) {
-				mtk_wcn_stp_psm_notify_stp(SLEEP);
+				mtk_wcn_stp_psm_notify_stp(SLEEP, id);
 			} else if (ret == -2) {
-				mtk_wcn_stp_psm_notify_stp(ROLL_BACK);
+				mtk_wcn_stp_psm_notify_stp(ROLL_BACK, id);
 				WMT_WARN_FUNC
 				    ("========[SDIO-PS] rollback due to tx busy ========%%\n");
 			} else {
-				mtk_wcn_stp_psm_notify_stp(SLEEP);
+				mtk_wcn_stp_psm_notify_stp(SLEEP, id);
 				WMT_ERR_FUNC
 				    ("========[SDIO-PS] set own fails! ========%%\n");
 			}
@@ -989,9 +1109,9 @@ static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action)
 			}
 
 			if (!ret) {
-				mtk_wcn_stp_psm_notify_stp(WAKEUP);
+				mtk_wcn_stp_psm_notify_stp(WAKEUP, id);
 			} else {
-				mtk_wcn_stp_psm_notify_stp(WAKEUP);
+				mtk_wcn_stp_psm_notify_stp(WAKEUP, id);
 				WMT_ERR_FUNC
 				    ("========[SDIO-PS] set own back fails! ========%%\n");
 			}
@@ -1023,7 +1143,7 @@ static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action)
 				ret = -1;
 			}
 
-			mtk_wcn_stp_psm_notify_stp(HOST_AWAKE);
+			mtk_wcn_stp_psm_notify_stp(HOST_AWAKE, id);
 		}
 
 		WMT_DBG_FUNC("send op<--------------------------------- host awake job\n");
@@ -1036,10 +1156,10 @@ static INT32 wmt_lib_ps_handler(MTKSTP_PSM_ACTION_T action)
 			WMT_DBG_FUNC("disable host eirq\n");
 			/* Disable interrupt */
 			/*wmt_plat_eirq_ctrl(PIN_BGF_EINT, PIN_STA_EINT_DIS);*/
-			ret = mtk_wcn_stp_psm_notify_stp(EIRQ);
+			ret = mtk_wcn_stp_psm_notify_stp(EIRQ, id);
 		} else {
 			WMT_DBG_FUNC("[SDIO-PS]sdio own-back eirq!######\n");
-			ret = mtk_wcn_stp_psm_notify_stp(EIRQ);
+			ret = mtk_wcn_stp_psm_notify_stp(EIRQ, id);
 		}
 
 		WMT_DBG_FUNC("send op<--------------------------------- eirq job\n");
@@ -1209,6 +1329,7 @@ static INT32 wmtd_thread(void *pvData)
 	P_OSAL_EVENT pEvent = NULL;
 	P_OSAL_OP pOp;
 	INT32 iResult;
+	MTK_WCN_BOOL fgExit;
 
 	if (pWmtDev == NULL) {
 		WMT_ERR_FUNC("pWmtDev(NULL)\n");
@@ -1270,17 +1391,19 @@ static INT32 wmtd_thread(void *pvData)
 		if (iResult)
 			WMT_WARN_FUNC("opid (0x%x) failed, iRet(%d)\n", pOp->op.opId, iResult);
 
-		if (iResult == 0 &&
-			(pOp->op.opId == WMT_OPID_WLAN_PROBE || pOp->op.opId == WMT_OPID_WLAN_REMOVE))
-			continue;
+		fgExit = (pOp->op.opId == WMT_OPID_EXIT) ?
+			MTK_WCN_BOOL_TRUE : MTK_WCN_BOOL_FALSE;
 
-		if (atomic_dec_and_test(&pOp->ref_count)) {
-			wmt_lib_put_op(&pWmtDev->rFreeOpQ, pOp);
-		} else if (osal_op_is_wait_for_signal(pOp)) {
-			osal_op_raise_signal(pOp, iResult);
+		if (iResult == 0 &&
+			(pOp->op.opId == WMT_OPID_WLAN_PROBE || pOp->op.opId == WMT_OPID_WLAN_REMOVE)) {
+			/* The worker owns the reference taken by wmt_lib_put_worker_op. */
+			wmt_lib_finish_op(pWmtDev, pOp, iResult, MTK_WCN_BOOL_FALSE);
+			continue;
 		}
 
-		if (pOp->op.opId == WMT_OPID_EXIT) {
+		wmt_lib_finish_op(pWmtDev, pOp, iResult, MTK_WCN_BOOL_TRUE);
+
+		if (fgExit == MTK_WCN_BOOL_TRUE) {
 			WMT_INFO_FUNC("wmtd thread received exit signal\n");
 			break;
 		}
@@ -1413,6 +1536,15 @@ met_exit:
 
 static VOID wmt_lib_wmtd_worker_thread_timeout_handler(timer_handler_arg arg)
 {
+	ULONG data = 0;
+	unsigned long flags;
+
+	GET_HANDLER_DATA(arg, data);
+	spin_lock_irqsave(&gDevWmt.worker_state_lock, flags);
+	if (gDevWmt.worker_op_gen != 0 &&
+	    gDevWmt.worker_op_gen == (UINT32)data)
+		gDevWmt.worker_timeout_gen = (UINT32)data;
+	spin_unlock_irqrestore(&gDevWmt.worker_state_lock, flags);
 	schedule_work(&gDevWmt.wmtd_worker_thread_work);
 }
 
@@ -1420,26 +1552,37 @@ static VOID wmt_lib_wmtd_worker_thread_work_handler(struct work_struct *work)
 {
 	PUINT8 pbuf = NULL;
 	INT32 len = 0;
-	P_OSAL_OP pOp;
+	UINT32 opId = 0;
+	unsigned long flags;
+	MTK_WCN_BOOL fgTimeout = MTK_WCN_BOOL_FALSE;
 
-	pOp = wmt_lib_get_worker_op(&gDevWmt);
-	if (pOp) {
-		switch (pOp->op.opId) {
-		case WMT_OPID_WLAN_PROBE:
-			pbuf = "DrvWMT turn on wifi fail, just collect SYS_FTRACE to DB";
-			len = osal_strlen(pbuf);
-		break;
-		case WMT_OPID_WLAN_REMOVE:
-			pbuf = "DrvWMT turn off wifi fail, just collect SYS_FTRACE to DB";
-			len = osal_strlen(pbuf);
-		break;
-		default:
-			pbuf = "DrvWMT unknown op fail, just collect SYS_FTRACE to DB";
-			len = osal_strlen(pbuf);
-		break;
-		}
-		wmt_lib_trigger_assert_keyword(WMTDRV_TYPE_WIFI, 0, pbuf);
+	spin_lock_irqsave(&gDevWmt.worker_state_lock, flags);
+	if (gDevWmt.pWorkerOP && gDevWmt.worker_op_gen != 0 &&
+	    gDevWmt.worker_timeout_gen == gDevWmt.worker_op_gen) {
+		opId = gDevWmt.pWorkerOP->op.opId;
+		gDevWmt.worker_timeout_gen = 0;
+		fgTimeout = MTK_WCN_BOOL_TRUE;
 	}
+	spin_unlock_irqrestore(&gDevWmt.worker_state_lock, flags);
+
+	if (fgTimeout == MTK_WCN_BOOL_FALSE)
+		return;
+
+	switch (opId) {
+	case WMT_OPID_WLAN_PROBE:
+		pbuf = "DrvWMT turn on wifi fail, just collect SYS_FTRACE to DB";
+		len = osal_strlen(pbuf);
+	break;
+	case WMT_OPID_WLAN_REMOVE:
+		pbuf = "DrvWMT turn off wifi fail, just collect SYS_FTRACE to DB";
+		len = osal_strlen(pbuf);
+	break;
+	default:
+		pbuf = "DrvWMT unknown op fail, just collect SYS_FTRACE to DB";
+		len = osal_strlen(pbuf);
+	break;
+	}
+	wmt_lib_trigger_assert_keyword(WMTDRV_TYPE_WIFI, 0, pbuf);
 }
 
 static INT32 wmtd_worker_thread(void *pvData)
@@ -1472,21 +1615,21 @@ static INT32 wmtd_worker_thread(void *pvData)
 			iResult = -2;
 			WMT_WARN_FUNC("Whole chip resetting, opid (0x%x) failed, iRet(%d)\n", pOp->op.opId, iResult);
 		} else {
+			UINT32 gen;
+
 			WMT_WARN_FUNC("opid: 0x%x", pOp->op.opId);
-			wmt_lib_set_worker_op(pWmtDev, pOp);
-			osal_timer_start(&gDevWmt.worker_timer, MAX_FUNC_ON_TIME);
+			gen = wmt_lib_worker_begin_op(pWmtDev, pOp);
+			pWmtDev->worker_timer.timeroutHandlerData = (ULONG)gen;
+			osal_timer_start(&pWmtDev->worker_timer, MAX_FUNC_ON_TIME);
 			iResult = wmt_core_opid(&pOp->op);
-			osal_timer_stop(&gDevWmt.worker_timer);
-			wmt_lib_set_worker_op(pWmtDev, NULL);
+			osal_timer_stop_sync(&pWmtDev->worker_timer);
+			wmt_lib_worker_end_op(pWmtDev);
 		}
 
 		if (iResult)
 			WMT_WARN_FUNC("opid (0x%x) failed, iRet(%d)\n", pOp->op.opId, iResult);
 
-		if (atomic_dec_and_test(&pOp->ref_count))
-			wmt_lib_put_op(&pWmtDev->rFreeOpQ, pOp);
-		else if (osal_op_is_wait_for_signal(pOp))
-			osal_op_raise_signal(pOp, iResult);
+		wmt_lib_finish_op(pWmtDev, pOp, iResult, MTK_WCN_BOOL_TRUE);
 	}
 
 	return 0;
@@ -1575,6 +1718,20 @@ static P_OSAL_OP wmt_lib_get_op(P_OSAL_OP_Q pOpQ)
 	return pOp;
 }
 
+static VOID wmt_lib_finish_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp, INT32 iResult, MTK_WCN_BOOL fgNotify)
+{
+	/*
+	 * Only the owner that atomically claims the active waiter may publish
+	 * the result and complete it. A timed-out waiter clears its registration
+	 * before returning, so a late completion neither overwrites the result
+	 * nor wakes a later user of the slot.
+	 */
+	if (fgNotify)
+		osal_op_try_raise_signal(pOp, iResult);
+
+	if (atomic_dec_and_test(&pOp->ref_count))
+		wmt_lib_put_op(&pWmtDev->rFreeOpQ, pOp);
+}
 
 INT32 wmt_lib_put_op_to_free_queue(P_OSAL_OP pOp)
 {
@@ -1606,6 +1763,9 @@ MTK_WCN_BOOL wmt_lib_put_act_op(P_OSAL_OP pOp)
 	MTK_WCN_BOOL bRet = MTK_WCN_BOOL_FALSE;
 	P_OSAL_SIGNAL pSignal = NULL;
 	INT32 waitRet = -1;
+	INT32 opResult = -9;
+	UINT32 waitOpId = 0;
+	MTK_WCN_BOOL fgWaitWorker = MTK_WCN_BOOL_FALSE;
 
 	osal_assert(pWmtDev);
 	osal_assert(pOp);
@@ -1615,6 +1775,12 @@ MTK_WCN_BOOL wmt_lib_put_act_op(P_OSAL_OP pOp)
 			WMT_ERR_FUNC("pWmtDev(0x%p), pOp(0x%p)\n", pWmtDev, pOp);
 			break;
 		}
+
+		/* Freeze the original submission before wmtd can hand it to worker. */
+		waitOpId = pOp->op.opId;
+		fgWaitWorker = (waitOpId == WMT_OPID_FUNC_ON &&
+				pOp->op.au4OpData[0] == WMTDRV_TYPE_WIFI) ?
+				MTK_WCN_BOOL_TRUE : MTK_WCN_BOOL_FALSE;
 
 		/* Init ref_count to 1 indicating that current thread holds a ref to it */
 		atomic_set(&pOp->ref_count, 1);
@@ -1640,10 +1806,16 @@ MTK_WCN_BOOL wmt_lib_put_act_op(P_OSAL_OP pOp)
 		 */
 		atomic_inc(&pOp->ref_count);
 
+		/* Register the waiter before wmtd or worker can complete the op. */
+		if (pSignal->timeoutValue)
+			osal_op_wait_begin(pOp);
+
 		/* put to active Q */
 		bRet = wmt_lib_put_op(&pWmtDev->rActiveOpQ, pOp);
 		if (bRet == MTK_WCN_BOOL_FALSE) {
 			WMT_WARN_FUNC("put to active queue fail\n");
+			if (pSignal->timeoutValue)
+				osal_op_wait_abandon(pOp);
 			atomic_dec(&pOp->ref_count);
 			break;
 		}
@@ -1661,21 +1833,29 @@ MTK_WCN_BOOL wmt_lib_put_act_op(P_OSAL_OP pOp)
 		/* check result */
 		/* wait_ret = wait_for_completion_interruptible_timeout(&pOp->comp, msecs_to_jiffies(u4WaitMs)); */
 		/* wait_ret = wait_for_completion_timeout(&pOp->comp, msecs_to_jiffies(u4WaitMs)); */
-		if (pOp->op.opId == WMT_OPID_FUNC_ON &&
-			pOp->op.au4OpData[0] == WMTDRV_TYPE_WIFI)
+		if (fgWaitWorker == MTK_WCN_BOOL_TRUE)
 			waitRet = osal_wait_for_signal_timeout(pSignal, &pWmtDev->worker_thread);
 		else
 			waitRet = osal_wait_for_signal_timeout(pSignal, &pWmtDev->thread);
 		WMT_DBG_FUNC("osal_wait_for_signal_timeout:%d\n", waitRet);
 
-		/* if (unlikely(!wait_ret)) { */
-		if (waitRet == 0)
-			WMT_ERR_FUNC("opId(%d) completion timeout\n", pOp->op.opId);
-		else if (pOp->result)
-			WMT_WARN_FUNC("opId(%d) result:%d\n", pOp->op.opId, pOp->result);
+		/* A waiter that did not receive its completion must not sample a late result. */
+		if (waitRet > 0) {
+			opResult = pOp->result;
+			if (opResult)
+				WMT_WARN_FUNC("opId(%d) result:%d\n", waitOpId, opResult);
 
-		/* op completes, check result */
-		bRet = (pOp->result) ? MTK_WCN_BOOL_FALSE : MTK_WCN_BOOL_TRUE;
+			/* op completes, check result */
+			bRet = (opResult) ? MTK_WCN_BOOL_FALSE : MTK_WCN_BOOL_TRUE;
+		} else {
+			/* No usable completion arrived: stop any later owner from publishing one. */
+			osal_op_wait_abandon(pOp);
+			if (waitRet == 0)
+				WMT_ERR_FUNC("opId(%d) completion timeout\n", waitOpId);
+			else
+				WMT_ERR_FUNC("opId(%d) completion wait failed(%d)\n", waitOpId, waitRet);
+			bRet = MTK_WCN_BOOL_FALSE;
+		}
 	} while (0);
 
 	if (pOp && atomic_dec_and_test(&pOp->ref_count)) {
@@ -1700,10 +1880,14 @@ MTK_WCN_BOOL wmt_lib_put_worker_op(P_OSAL_OP pOp)
 			break;
 		}
 
+		/* Worker takes its own reference before the operation becomes visible. */
+		atomic_inc(&pOp->ref_count);
+
 		/* put to activeWorker Q */
 		bRet = wmt_lib_put_op(&pWmtDev->rWorkerOpQ, pOp);
 		if (bRet == MTK_WCN_BOOL_FALSE) {
 			WMT_WARN_FUNC("put to ActiveWorker queue fail\n");
+			atomic_dec(&pOp->ref_count);
 			break;
 		}
 
@@ -2187,12 +2371,8 @@ VOID wmt_lib_state_init(VOID)
 
 	while (!RB_EMPTY(&pDevWmt->rActiveOpQ)) {
 		pOp = wmt_lib_get_op(&pDevWmt->rActiveOpQ);
-		if (pOp) {
-			if (atomic_dec_and_test(&pOp->ref_count))
-				wmt_lib_put_op(&pDevWmt->rFreeOpQ, pOp);
-			else if (osal_op_is_wait_for_signal(pOp))
-				osal_op_raise_signal(pOp, -1);
-		}
+		if (pOp)
+			wmt_lib_finish_op(pDevWmt, pOp, -1, MTK_WCN_BOOL_TRUE);
 	}
 }
 
@@ -2349,6 +2529,7 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 {
 #define RETRYTIMES 10
 	MTK_WCN_BOOL bRet;
+	MTK_WCN_BOOL fgOwner = MTK_WCN_BOOL_FALSE;
 	ENUM_WMTRSTRET_TYPE_T retval = WMTRSTRET_MAX;
 	ENUM_WMTRSTMSG_TYPE_T rstMsg = WMTRSTMSG_RESET_MAX;
 	INT32 retries = RETRYTIMES;
@@ -2379,9 +2560,10 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 	}
 	/* <1> Consider the multi-context combo_rst case. */
 	if (osal_test_and_set_bit(WMT_STAT_RST_ON, &pDevWmt->state)) {
-		retval = WMTRSTRET_ONGOING;
-		goto rstDone;
+		/* Another reset owns RST_ON: report it and touch no state. */
+		return WMTRSTRET_ONGOING;
 	}
+	fgOwner = MTK_WCN_BOOL_TRUE;
 	/* <2> Block all STP request */
 	if (wmt_lib_psm_lock_trylock() == 0) {
 		if (chip_reset_only == 1) {
@@ -2404,10 +2586,21 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 		goto rstDone;
 	}
 
-	/* wakeup blocked opid */
-	pOp = wmt_lib_get_current_op(pDevWmt);
-	if (osal_op_is_wait_for_signal(pOp))
-		osal_op_raise_signal(pOp, -1);
+	/*
+	 * Invalidate in-flight synchronous requests. The running owner keeps its
+	 * reference and releases it when its handler returns; the waiter claim
+	 * here is the only notification, so the later owner completion is silent.
+	 */
+	pOp = wmt_lib_take_current_op_ref(pDevWmt);
+	if (pOp) {
+		osal_op_try_raise_signal(pOp, -1);
+		wmt_lib_drop_running_op_ref(pDevWmt, pOp);
+	}
+	pOp = wmt_lib_take_worker_op_ref(pDevWmt);
+	if (pOp) {
+		osal_op_try_raise_signal(pOp, -1);
+		wmt_lib_drop_running_op_ref(pDevWmt, pOp);
+	}
 	/* wakeup blocked cmd */
 	wmt_dev_rx_event_cb();
 
@@ -2429,7 +2622,6 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 		}
 		break;
 	}
-	osal_clear_bit(WMT_STAT_RST_ON, &pDevWmt->state);
 	if (bRet == MTK_WCN_BOOL_FALSE) {
 		rstMsg = WMTRSTMSG_RESET_END_FAIL;
 		WMT_INFO_FUNC("[whole chip reset] fail! retries = %d\n", RETRYTIMES - retries);
@@ -2452,9 +2644,12 @@ ENUM_WMTRSTRET_TYPE_T wmt_lib_cmb_rst(ENUM_WMTRSTSRC_TYPE_T src)
 	mtk_wcn_stp_set_wmt_trg_assert(0);
 	mtk_wcn_stp_emi_dump_flag_ctrl(0);
 rstDone:
-	osal_clear_bit(WMT_STAT_RST_ON, &pDevWmt->state);
-	chip_reset_only = 0;
-	mtk_wcn_consys_sleep_info_restore();
+	/* Only the reset owner may clear its state bit and restore globals. */
+	if (fgOwner == MTK_WCN_BOOL_TRUE) {
+		osal_clear_bit(WMT_STAT_RST_ON, &pDevWmt->state);
+		chip_reset_only = 0;
+		mtk_wcn_consys_sleep_info_restore();
+	}
 
 	return retval;
 }
@@ -2585,8 +2780,12 @@ VOID wmt_lib_set_rom_patch_info(struct wmt_rom_patch_info *PatchInfo, ENUM_WMTDR
 
 INT32 wmt_lib_set_current_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp)
 {
+	unsigned long flags;
+
 	if (pWmtDev) {
+		spin_lock_irqsave(&pWmtDev->op_lock, flags);
 		pWmtDev->pCurOP = pOp;
+		spin_unlock_irqrestore(&pWmtDev->op_lock, flags);
 		WMT_DBG_FUNC("pOp=0x%p\n", pOp);
 		return 0;
 	}
@@ -2596,16 +2795,27 @@ INT32 wmt_lib_set_current_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp)
 
 P_OSAL_OP wmt_lib_get_current_op(P_DEV_WMT pWmtDev)
 {
-	if (pWmtDev)
-		return pWmtDev->pCurOP;
+	unsigned long flags;
+	P_OSAL_OP pOp;
+
+	if (pWmtDev) {
+		spin_lock_irqsave(&pWmtDev->op_lock, flags);
+		pOp = pWmtDev->pCurOP;
+		spin_unlock_irqrestore(&pWmtDev->op_lock, flags);
+		return pOp;
+	}
 	WMT_ERR_FUNC("Invalid pointer\n");
 	return NULL;
 }
 
 INT32 wmt_lib_set_worker_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp)
 {
+	unsigned long flags;
+
 	if (pWmtDev) {
+		spin_lock_irqsave(&pWmtDev->worker_state_lock, flags);
 		pWmtDev->pWorkerOP = pOp;
+		spin_unlock_irqrestore(&pWmtDev->worker_state_lock, flags);
 		WMT_DBG_FUNC("pOp=0x%p\n", pOp);
 		return 0;
 	}
@@ -2615,10 +2825,78 @@ INT32 wmt_lib_set_worker_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp)
 
 P_OSAL_OP wmt_lib_get_worker_op(P_DEV_WMT pWmtDev)
 {
-	if (pWmtDev)
-		return pWmtDev->pWorkerOP;
+	unsigned long flags;
+	P_OSAL_OP pOp;
+
+	if (pWmtDev) {
+		spin_lock_irqsave(&pWmtDev->worker_state_lock, flags);
+		pOp = pWmtDev->pWorkerOP;
+		spin_unlock_irqrestore(&pWmtDev->worker_state_lock, flags);
+		return pOp;
+	}
 	WMT_ERR_FUNC("Invalid pointer\n");
 	return NULL;
+}
+
+static UINT32 wmt_lib_worker_begin_op(P_DEV_WMT pWmtDev, P_OSAL_OP pOp)
+{
+	unsigned long flags;
+	UINT32 gen;
+
+	spin_lock_irqsave(&pWmtDev->worker_state_lock, flags);
+	gen = pWmtDev->worker_timer_gen + 1;
+	if (gen == 0)
+		gen = 1;
+	pWmtDev->worker_timer_gen = gen;
+	pWmtDev->worker_op_gen = gen;
+	pWmtDev->worker_timeout_gen = 0;
+	pWmtDev->pWorkerOP = pOp;
+	spin_unlock_irqrestore(&pWmtDev->worker_state_lock, flags);
+	return gen;
+}
+
+static VOID wmt_lib_worker_end_op(P_DEV_WMT pWmtDev)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&pWmtDev->worker_state_lock, flags);
+	pWmtDev->pWorkerOP = NULL;
+	pWmtDev->worker_op_gen = 0;
+	spin_unlock_irqrestore(&pWmtDev->worker_state_lock, flags);
+}
+
+static P_OSAL_OP wmt_lib_take_current_op_ref(P_DEV_WMT pWmtDev)
+{
+	unsigned long flags;
+	P_OSAL_OP pOp;
+
+	spin_lock_irqsave(&pWmtDev->op_lock, flags);
+	pOp = pWmtDev->pCurOP;
+	if (pOp)
+		atomic_inc(&pOp->ref_count);
+	spin_unlock_irqrestore(&pWmtDev->op_lock, flags);
+
+	return pOp;
+}
+
+static P_OSAL_OP wmt_lib_take_worker_op_ref(P_DEV_WMT pWmtDev)
+{
+	unsigned long flags;
+	P_OSAL_OP pOp;
+
+	spin_lock_irqsave(&pWmtDev->worker_state_lock, flags);
+	pOp = pWmtDev->pWorkerOP;
+	if (pOp)
+		atomic_inc(&pOp->ref_count);
+	spin_unlock_irqrestore(&pWmtDev->worker_state_lock, flags);
+
+	return pOp;
+}
+
+static VOID wmt_lib_drop_running_op_ref(P_DEV_WMT pWmtDev, P_OSAL_OP pOp)
+{
+	if (pOp && atomic_dec_and_test(&pOp->ref_count))
+		wmt_lib_put_op(&pWmtDev->rFreeOpQ, pOp);
 }
 
 UINT8 *wmt_lib_get_fwinfor_from_emi(UINT8 section, UINT32 offset, UINT8 *buf, UINT32 len)

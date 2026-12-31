@@ -5,6 +5,7 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/delay.h>
+#include <linux/i2c.h>
 #include <linux/pm.h>
 #include <linux/iio/consumer.h>
 #include <linux/iio/iio.h>
@@ -1222,6 +1223,25 @@ static int mt6357_gauge_read_generic_capacity(struct mt6357_gauge *gauge,
 	return 0;
 }
 
+/* Dandelion's Android Health interface expects remaining charge, not a CAR delta. */
+static int mt6357_gauge_read_remaining(struct mt6357_gauge *gauge,
+					struct power_supply_battery_info *info,
+					int *charge_uah)
+{
+	int cap, ret;
+
+	if (!info || info->charge_full_design_uah <= 0)
+		return -ENODATA;
+	ret = mt6357_gauge_read_generic_capacity(gauge, info, &cap);
+	if (ret)
+		return ret;
+	if (cap < 0 || cap > 100)
+		return -ERANGE;
+
+	*charge_uah = div_s64((s64)info->charge_full_design_uah * cap, 100);
+	return 0;
+}
+
 static int mt6357_gauge_read_vbus_uv(struct mt6357_gauge *gauge, int *vbus_uv)
 {
 	int mv, ret;
@@ -1236,29 +1256,34 @@ static int mt6357_gauge_read_vbus_uv(struct mt6357_gauge *gauge, int *vbus_uv)
 	return 0;
 }
 
-static bool mt6357_gauge_vbus_online(struct mt6357_gauge *gauge)
+static int mt6357_gauge_vbus_online(struct mt6357_gauge *gauge, int *online)
 {
-	int vbus_uv = 0;
+	int vbus_uv, ret;
 
-	if (mt6357_gauge_read_vbus_uv(gauge, &vbus_uv))
-		return false;
-	return vbus_uv >= 2500000;
+	ret = mt6357_gauge_read_vbus_uv(gauge, &vbus_uv);
+	if (ret)
+		return ret;
+	*online = vbus_uv >= 2500000;
+	return 0;
 }
 
 static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *status)
 {
-	int ibat = 0, vbat = 0;
+	int ibat, vbat, online;
 
 	if (gauge->charger)
 		return mt6357_gauge_read_status(gauge, status);
 
 	if (gauge->vcdt) {
-		if (!mt6357_gauge_vbus_online(gauge)) {
+		if (mt6357_gauge_vbus_online(gauge, &online))
+			goto unknown;
+		if (!online) {
 			*status = POWER_SUPPLY_STATUS_DISCHARGING;
 			return 0;
 		}
-		mt6357_gauge_read_voltage(gauge, &vbat);
-		mt6357_gauge_read_current(gauge, &ibat);
+		if (mt6357_gauge_read_voltage(gauge, &vbat) ||
+		    mt6357_gauge_read_current(gauge, &ibat))
+			goto unknown;
 		if (ibat < -30000)
 			*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		else if (vbat >= 4340000 && ibat <= 50000)
@@ -1268,17 +1293,19 @@ static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *sta
 		return 0;
 	}
 
-	if (mt6357_gauge_read_current(gauge, &ibat)) {
-		*status = POWER_SUPPLY_STATUS_UNKNOWN;
-		return 0;
-	}
-	mt6357_gauge_read_voltage(gauge, &vbat);
+	if (mt6357_gauge_read_current(gauge, &ibat) ||
+	    mt6357_gauge_read_voltage(gauge, &vbat))
+		goto unknown;
 	if (ibat > 50000)
 		*status = POWER_SUPPLY_STATUS_CHARGING;
 	else if (vbat >= 4340000 && ibat > -30000)
 		*status = POWER_SUPPLY_STATUS_FULL;
 	else
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	return 0;
+
+unknown:
+	*status = POWER_SUPPLY_STATUS_UNKNOWN;
 	return 0;
 }
 
@@ -1290,8 +1317,7 @@ static int mt6357_usb_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = mt6357_gauge_vbus_online(gauge) ? 1 : 0;
-		return 0;
+		return mt6357_gauge_vbus_online(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		return mt6357_gauge_read_vbus_uv(gauge, &val->intval);
 	default:
@@ -1315,9 +1341,9 @@ static const struct power_supply_desc mt6357_usb_desc = {
 static void mt6357_gauge_vbus_work(struct work_struct *work)
 {
 	struct mt6357_gauge *gauge = container_of(work, struct mt6357_gauge, vbus_work.work);
-	bool online = mt6357_gauge_vbus_online(gauge);
+	int online;
 
-	if (online != gauge->vbus_online) {
+	if (!mt6357_gauge_vbus_online(gauge, &online) && online != gauge->vbus_online) {
 		gauge->vbus_online = online;
 		if (gauge->usb_psy)
 			power_supply_changed(gauge->usb_psy);
@@ -1333,6 +1359,8 @@ static void mt6357_gauge_stop_vbus(void *data)
 
 	cancel_delayed_work_sync(&gauge->vbus_work);
 }
+
+static const struct power_supply_desc mt6357_gauge_generic_ocv_desc;
 
 static int mt6357_gauge_get_property(struct power_supply *psy,
 				     enum power_supply_property psp,
@@ -1364,6 +1392,9 @@ static int mt6357_gauge_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		return mt6357_gauge_read_current(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		if (gauge->desc == &mt6357_gauge_generic_ocv_desc &&
+		    of_machine_is_compatible("xiaomi,dandelion"))
+			return mt6357_gauge_read_remaining(gauge, psy->battery_info, &val->intval);
 		return mt6357_gauge_read_charge(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		return mt6357_gauge_read_voltage(gauge, &val->intval);
@@ -1585,7 +1616,7 @@ static int mt6357_gauge_init_adc(struct mt6357_gauge *gauge)
 static int mt6357_gauge_init_status(struct mt6357_gauge *gauge)
 {
 	struct device *dev = gauge->dev;
-	struct platform_device *provider;
+	struct device *provider;
 	struct device_node *node;
 	struct power_supply *charger;
 	int ret;
@@ -1599,24 +1630,30 @@ static int mt6357_gauge_init_status(struct mt6357_gauge *gauge)
 	node = of_parse_phandle(dev->of_node, "power-supplies", 0);
 	if (!node)
 		return -EINVAL;
-	provider = of_find_device_by_node(node);
+	provider = bus_find_device_by_of_node(&platform_bus_type, node);
+	if (!provider && IS_REACHABLE(CONFIG_I2C)) {
+		struct i2c_client *client = of_find_i2c_device_by_node(node);
+
+		if (client)
+			provider = &client->dev;
+	}
 	of_node_put(node);
 	if (!provider)
 		return -EPROBE_DEFER;
 	ret = -EINVAL;
-	if (&provider->dev == dev)
+	if (provider == dev)
 		goto put_provider;
 	ret = -EPROBE_DEFER;
-	if (!device_trylock(&provider->dev))
+	if (!device_trylock(provider))
 		goto put_provider;
-	if (!device_is_bound(&provider->dev) ||
-	    READ_ONCE(provider->dev.links.status) != DL_DEV_DRIVER_BOUND)
+	if (!device_is_bound(provider) ||
+	    READ_ONCE(provider->links.status) != DL_DEV_DRIVER_BOUND)
 		goto unlock_provider;
 	ret = -ENOMEM;
-	if (!device_link_add(dev, &provider->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+	if (!device_link_add(dev, provider, DL_FLAG_AUTOREMOVE_CONSUMER))
 		goto unlock_provider;
 	/* Retain the supplier before looking up or using its power supply. */
-	charger = devm_power_supply_get_by_parent(dev, &provider->dev);
+	charger = devm_power_supply_get_by_parent(dev, provider);
 	if (IS_ERR(charger)) {
 		ret = PTR_ERR(charger);
 		goto unlock_provider;
@@ -1627,9 +1664,9 @@ static int mt6357_gauge_init_status(struct mt6357_gauge *gauge)
 	gauge->charger = charger;
 	ret = 0;
 unlock_provider:
-	device_unlock(&provider->dev);
+	device_unlock(provider);
 put_provider:
-	put_device(&provider->dev);
+	put_device(provider);
 	if (ret)
 		return ret;
 	ret = devm_mutex_init(dev, &gauge->status_lock);
@@ -1701,7 +1738,8 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
 	if (gauge->soc.enabled)
 		gauge->desc = &mt6357_gauge_soc_desc;
 #endif
-	if (gauge->desc == &mt6357_gauge_adc_desc &&
+	if ((gauge->desc == &mt6357_gauge_adc_desc ||
+	     gauge->desc == &mt6357_gauge_adc_status_desc) &&
 	    device_property_present(dev, "monitored-battery"))
 		gauge->desc = &mt6357_gauge_generic_ocv_desc;
 	platform_set_drvdata(pdev, gauge);
@@ -1713,11 +1751,13 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
 	gauge->psy = psy;
 	if (gauge->vcdt) {
 		struct power_supply_config usb_cfg = { .drv_data = gauge };
+		int online;
 
 		gauge->usb_psy = devm_power_supply_register(dev, &mt6357_usb_desc, &usb_cfg);
 		if (IS_ERR(gauge->usb_psy))
 			return PTR_ERR(gauge->usb_psy);
-		gauge->vbus_online = mt6357_gauge_vbus_online(gauge);
+		if (!mt6357_gauge_vbus_online(gauge, &online))
+			gauge->vbus_online = online;
 		INIT_DELAYED_WORK(&gauge->vbus_work, mt6357_gauge_vbus_work);
 		ret = devm_add_action_or_reset(dev, mt6357_gauge_stop_vbus, gauge);
 		if (ret)

@@ -651,6 +651,11 @@ static int mtk_camsv_runtime_suspend(struct device *dev)
 	}
 
 	disable_irq(cam_dev->irq);
+	if (cam_dev->conf == &mtk_camsv_mt6765_conf && vb2_is_streaming(vbq)) {
+		/* A failed clock restore must not leave STREAMOFF needing MMIO. */
+		cam_dev->conf->ops->stream_off(cam_dev);
+		vb2_discard_done(vbq);
+	}
 	clk_bulk_disable_unprepare(cam_dev->num_clks, cam_dev->clks);
 	mtk_cam_event(cam_dev, "suspend", vb2_is_streaming(vbq), 0);
 
@@ -666,10 +671,13 @@ static int mtk_camsv_runtime_resume(struct device *dev)
 	ret = clk_bulk_prepare_enable(cam_dev->num_clks, cam_dev->clks);
 	if (ret) {
 		dev_err(dev, "failed to enable clock:%d\n", ret);
+		if (cam_dev->conf == &mtk_camsv_mt6765_conf && vb2_is_streaming(vbq)) {
+			vb2_queue_error(vbq);
+			mtk_cam_vb2_return_all_buffers(cam_dev, VB2_BUF_STATE_ERROR);
+		}
 		return ret;
 	}
 
-	enable_irq(cam_dev->irq);
 	mtk_cam_event(cam_dev, "resume", vb2_is_streaming(vbq), 0);
 
 	if (vb2_is_streaming(vbq)) {
@@ -679,15 +687,32 @@ static int mtk_camsv_runtime_resume(struct device *dev)
 		ret = v4l2_subdev_enable_streams(&cam_dev->subdev,
 						 cam_dev->subdev_pads[MTK_CAM_CIO_PAD_VIDEO].index,
 						 BIT(0));
-
 		if (ret)
 			goto fail_no_stream;
 	}
 
+	/*
+	 * Keep interrupts masked until setup has discarded the interrupted
+	 * stream's pairing state and the upstream stream has been restarted.
+	 */
+	enable_irq(cam_dev->irq);
+
 	return 0;
 
 fail_no_stream:
-	mtk_cam_vb2_return_all_buffers(cam_dev, VB2_BUF_STATE_QUEUED);
+	/*
+	 * This path is only reachable for an already-running stream. Resume
+	 * failure leaves the device runtime-suspended, so stop the hardware
+	 * while its clocks are still on and leave interrupts masked.
+	 */
+	/*
+	 * The stream_off op is idempotent: a failed resume has already
+	 * quiesced the hardware before runtime suspend powers it down.
+	 */
+	cam_dev->conf->ops->stream_off(cam_dev);
+	vb2_queue_error(vbq);
+	mtk_cam_vb2_return_all_buffers(cam_dev, VB2_BUF_STATE_ERROR);
+	clk_bulk_disable_unprepare(cam_dev->num_clks, cam_dev->clks);
 	return ret;
 }
 

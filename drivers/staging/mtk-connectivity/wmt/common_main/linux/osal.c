@@ -31,6 +31,7 @@
 ********************************************************************************
 */
 
+#include <linux/err.h>
 #include "osal.h"
 #include "connectivity_build_in_adapter.h"
 
@@ -373,9 +374,14 @@ INT32 osal_thread_create(P_OSAL_THREAD pThread)
 	if (!pThread)
 		return -1;
 
-	pThread->pThread = kthread_create(pThread->pThreadFunc, pThread->pThreadData, pThread->threadName);
-	if (pThread->pThread == NULL)
-		return -1;
+	pThread->pThread = kthread_create(pThread->pThreadFunc, pThread->pThreadData,
+					   "%s", pThread->threadName);
+	if (IS_ERR(pThread->pThread)) {
+		int ret = PTR_ERR(pThread->pThread);
+
+		pThread->pThread = NULL;
+		return ret;
+	}
 
 	return 0;
 }
@@ -530,6 +536,7 @@ INT32 osal_signal_init(P_OSAL_SIGNAL pSignal)
 {
 	if (pSignal) {
 		init_completion(&pSignal->comp);
+		atomic_set(&pSignal->wait_active, 0);
 		return 0;
 	} else {
 		return -1;
@@ -876,51 +883,42 @@ INT32 osal_timer_modify(P_OSAL_TIMER pTimer, UINT32 ms)
 
 INT32 _osal_fifo_init(OSAL_FIFO *pFifo, PUINT8 buf, UINT32 size)
 {
-	struct kfifo *fifo = NULL;
-	INT32 ret = -1;
+	struct kfifo *fifo;
+	INT32 ret;
 
-	if (!pFifo) {
-		pr_err("pFifo must be !NULL\n");
-		return -1;
-	}
-	if (pFifo->pFifoBody) {
-		pr_err("pFifo->pFifoBody must be NULL\n");
-		pr_err("pFifo(0x%p), pFifo->pFifoBody(0x%p)\n", pFifo, pFifo->pFifoBody);
-		return -1;
-	}
-	fifo = kzalloc(sizeof(struct kfifo), GFP_ATOMIC);
-	if (!buf) {
-		/*fifo's buffer is not ready, we allocate automatically */
-		ret = kfifo_alloc(fifo, size, /*GFP_KERNEL */ GFP_ATOMIC);
-	} else {
-		if (is_power_of_2(size)) {
-			kfifo_init(fifo, buf, size);
-			ret = 0;
-		} else {
-			kfifo_free(fifo);
-			fifo = NULL;
-			ret = -1;
-		}
+	if (!pFifo || pFifo->pFifoBody || size < 2 || (buf && !is_power_of_2(size)))
+		return -EINVAL;
+
+	fifo = kzalloc(sizeof(*fifo), GFP_ATOMIC);
+	if (!fifo)
+		return -ENOMEM;
+	if (buf)
+		ret = kfifo_init(fifo, buf, size);
+	else
+		ret = kfifo_alloc(fifo, size, GFP_ATOMIC);
+	if (ret) {
+		kfree(fifo);
+		return ret;
 	}
 
+	pFifo->owns_buffer = !buf;
 	pFifo->pFifoBody = fifo;
-	return (ret < 0) ? (-1) : (0);
+	return 0;
 }
 
 INT32 _osal_fifo_deinit(OSAL_FIFO *pFifo)
 {
-	struct kfifo *fifo = NULL;
+	struct kfifo *fifo;
 
-	if (!pFifo || !pFifo->pFifoBody) {
-		pr_err("%s:pFifo = NULL or pFifo->pFifoBody = NULL, error\n", __func__);
-		return -1;
-	}
+	if (!pFifo || !pFifo->pFifoBody)
+		return -EINVAL;
 
-	fifo = (struct kfifo *)pFifo->pFifoBody;
-
-	if (fifo)
+	fifo = pFifo->pFifoBody;
+	if (pFifo->owns_buffer)
 		kfifo_free(fifo);
-
+	kfree(fifo);
+	pFifo->pFifoBody = NULL;
+	pFifo->owns_buffer = false;
 	return 0;
 }
 
@@ -1099,27 +1097,16 @@ INT32 osal_fifo_init(P_OSAL_FIFO pFifo, UINT8 *buffer, UINT32 size)
 	pFifo->FifoDataOut = _osal_fifo_data_out;
 	pFifo->FifoReset = _osal_fifo_reset;
 
-	if (pFifo->pFifoBody != NULL) {
-		pr_err("%s:Because pFifo room is avialable, we clear the room and allocate them again.\n", __func__);
+	if (pFifo->pFifoBody)
 		pFifo->FifoDeInit(pFifo);
-		pFifo->pFifoBody = NULL;
-	}
 
-	pFifo->FifoInit(pFifo, buffer, size);
-
-	return 0;
+	return pFifo->FifoInit(pFifo, buffer, size);
 }
 
 VOID osal_fifo_deinit(P_OSAL_FIFO pFifo)
 {
-	if (pFifo)
+	if (pFifo && pFifo->pFifoBody)
 		pFifo->FifoDeInit(pFifo);
-	else {
-		pr_err("%s:pFifo = NULL, error\n", __func__);
-		return;
-	}
-	kfree(pFifo->pFifoBody);
-	pFifo->pFifoBody = NULL;
 }
 
 INT32 osal_fifo_reset(P_OSAL_FIFO pFifo)
@@ -1243,6 +1230,8 @@ INT32 osal_wake_lock_init(P_OSAL_WAKE_LOCK pLock)
 #else
 		pLock->wake_lock = wakeup_source_register(pLock->name);
 #endif
+		if (!pLock->wake_lock)
+			return -ENOMEM;
 		pLock->init_flag = 1;
 	}
 
@@ -1256,6 +1245,7 @@ INT32 osal_wake_lock_deinit(P_OSAL_WAKE_LOCK pLock)
 
 	if (pLock->init_flag == 1) {
 		wakeup_source_unregister(pLock->wake_lock);
+		pLock->wake_lock = NULL;
 		pLock->init_flag = 0;
 	} else
 		pr_info("%s: wake_lock is not initialized!\n", __func__);
@@ -1539,6 +1529,30 @@ VOID osal_op_raise_signal(P_OSAL_OP pOp, INT32 result)
 		pOp->result = result;
 		osal_raise_signal(&pOp->signal);
 	}
+}
+
+VOID osal_op_wait_begin(P_OSAL_OP pOp)
+{
+	if (pOp)
+		atomic_set(&pOp->signal.wait_active, 1);
+}
+
+VOID osal_op_wait_abandon(P_OSAL_OP pOp)
+{
+	if (pOp)
+		atomic_cmpxchg(&pOp->signal.wait_active, 1, 0);
+}
+
+MTK_WCN_BOOL osal_op_try_raise_signal(P_OSAL_OP pOp, INT32 result)
+{
+	if (!pOp)
+		return MTK_WCN_BOOL_FALSE;
+	if (atomic_cmpxchg(&pOp->signal.wait_active, 1, 0) != 1)
+		return MTK_WCN_BOOL_FALSE;
+
+	pOp->result = result;
+	osal_raise_signal(&pOp->signal);
+	return MTK_WCN_BOOL_TRUE;
 }
 
 INT32 osal_ftrace_print(const PINT8 str, ...)

@@ -1,84 +1,237 @@
 # dandelion Linux 7.3.8 (Redmi 9A / MT6765)
 
-红米 9A（代号 `dandelion`，SoC MT6765，6GB RAM，GPU PowerVR GE8320）上的 Linux **7.3.8** 内核与设备树源码仓库。
-以把原厂 Android 11 内核（Linux 4.19）已有的硬件功能完整对齐到 7.3.8 为第一优先级；不做多余的新功能或未经回归的性能改动。
+[![Kernel](https://img.shields.io/badge/kernel-7.3.8--userxd%2B-blue)](https://kernel.org/)
+[![SoC](https://img.shields.io/badge/SoC-MT6765%20(Helio%20G25)-orange)]()
+[![Userspace](https://img.shields.io/badge/userspace-Redroid%2013%20(AOSP%2013)-green)](https://source.android.com/)
+[![License](https://img.shields.io/badge/license-GPL--2.0-red)](COPYING)
 
-## 设备树（单一真源）
+红米 9A（代号 `dandelion`，SoC MediaTek MT6765 / Helio G25，6 GB RAM，PowerVR GE8320 GPU）的 **Linux 7.3.8 内核、设备树与开源用户态适配仓库**。
+目标是在 **Redroid 13（Android 13，64 位）** 用户态下，把原厂 Linux 4.19（Android 11）已有的非音频硬件能力完整对齐到主线 Linux 7.3.8，并**优先复用上游开源组件**，不依赖 MIUI 32 位闭源用户态二进制。
 
-本板在 Linux 中实际使用的设备树源码位于：
+> **证据分层说明**：本仓库严格区分「离线/编译验证」与「真机持久验证」。下文状态矩阵中标记为 ✅ 的项目均在实体红米 9A 上做过真机开关循环、重启持久性测试与稳定性回归；未通过或未启用的项目均如实列出原因。
+
+---
+
+## 目录
+
+- [1. 硬件对齐现状](#1-硬件对齐现状)
+- [2. 仓库目录结构](#2-仓库目录结构)
+- [3. 设备树单一真源](#3-设备树单一真源)
+- [4. 内核构建](#4-内核构建)
+- [5. GPU DDK ABI 红线](#5-gpu-ddk-abi-红线)
+- [6. boot.img 打包与校验](#6-bootimg-打包与校验)
+- [7. 开源 HAL 与用户态组件](#7-开源-hal-与用户态组件)
+- [8. 部署、持久化与回滚](#8-部署持久化与回滚)
+- [9. GNSS 与广播星历使用](#9-gnss-与广播星历使用)
+- [10. 分支说明](#10-分支说明)
+- [11. 安全注意事项与红线](#11-安全注意事项与红线)
+- [12. 测试报告与文档](#12-测试报告与文档)
+- [13. 许可与合规声明](#13-许可与合规声明)
+
+---
+
+## 1. 硬件对齐现状
+
+| 模块 | 状态 | 实现方案与真机验证结论 |
+| :--- | :---: | :--- |
+| 屏幕显示与触摸 | ✅ | Novatek NT36525B SPI 触摸、DSI 面板正常；背光经自研 AIDL Lights HAL 接入系统 `Brightness` 联动（设置 `screen_brightness` 可直接驱动背光） |
+| 按键与唤醒 | ✅ | `mt6779-keypad` 音量加减、`mtk-pmic-keys` 电源键；PMIC 8 秒长按硬件复位已对齐 4.19 |
+| 电池与充电 | ✅ | `bq25601` 充电器驱动（含 VINDPM 修正）、`mt6357-gauge` 电量计，合入 `CHARGE_COUNTER` 补丁使 Android `dumpsys battery` 正确显示充电状态与库仑计数 |
+| Wi-Fi | ✅ | 7.3.8 内核 gen4m/WMT 模块 + 开源 `libwifi-hal-dandelion` + AOSP 13 AIDL `wpa_supplicant`；支持扫描、开放网络自动连接、`LocationManager`/设置页正常显示；`/dev/wmtWifi` 单字节射频开关，不重复装卸模块 |
+| 蓝牙 | ✅ | 7.3.8 内核双模协议栈（`BT_LE`/`BT_RFCOMM`/`BT_BNEP`）+ AOSP HIDL `btlinux` 加固版 HAL（mgmt 地址写入、4 线程 Binder 池与 fd 互斥保护）；设置页开关循环零崩溃，真机经典蓝牙扫描可用 |
+| 振动马达 | ✅ | `regulator-haptic` 的 Linux `input_ff` (`FF_RUMBLE`) 接口 + AOSP Vibrator AIDL v2 HAL（`VibratorFf`），开关周期准确，回调正常 |
+| 主摄与手电筒 | ✅ | `hi1337` 传感器（I2C 0x20）经物理 `csi1` (`11c12000`) → `seninf3` (`port@1`) 接入 `camsv`，修复 `IMGO_XSIZE` 像素宽度单位后持续输出 **30 fps**、零 DMA/IOMMU 错误；接入 OSS `libcamera`（`simple` pipeline + `ipa_soft_simple` CPU 软 ISP），支持 JPEG 拍照与 CameraService `setTorchMode` 手电筒互斥联动 |
+| 相机传感器本身限制 | ⚠️ | CPU 软 ISP 3A（自动曝光/白平衡）为轻量软件实现，复杂光照下色彩/白平衡调校仍为基础水平；2096×1560 满分辨率 CPU 解拜耳预览约 24 fps（1280×960 预览为满 30 fps） |
+| GPU | ✅ | 闭源 PowerVR DDK（`pvrsrvkm.ko` / `pvr7_compat.ko`）在严格保持 GPU ABI 的前提下正常加载与渲染 |
+| GNSS 定位芯片与框架 | ⚠️ | `gps_drv` 内核模块、`/dev/stpgps`、WMT GPS 供电与外部 LNA（GPIO91）均真机打通；芯片固件完整下发后输出 1 Hz 原始测量（`FE29` CRC 零错误），可锁定多颗卫星（`state=0x40`），AOSP GNSS AIDL HAL 与 `LocationManager` 星况回调已接入持久运行。室内深处 C/N0 约 20–28 dB-Hz，未解出独立坐标（不注入假定位）；附 PC 端开源 `opengps-mtk` 辅助解算工具 |
+| MicroSD 卡槽 | ⚠️ | 内核 `MMC_MTK` 与 DT 节点、卡检测 GPIO 和供电 regulator 已配置就绪；因测试时未插入存储卡，未做文件系统挂载实测 |
+| 红外发射 | ❌ 无硬件 | 经实机确认本机**没有红外发射器（无 IR LED）**。早期 `/dev/lirc0` 仅验证了 GPIO90 PWM 波形，正式分支已移除 `pwm-ir-tx` 设备树节点、红外 HAL 与 `consumerir` 声明 |
+| 指纹识别 | ❌ 无硬件 | 经实机 SPI0 探测（MISO 恒 `0xFF`）与用户确认，本机**未装配 Goodix 指纹模组**（4.19 DT 中的节点属多 SKU 共用模板），正式关闭该项 |
+| 加速度/陀螺仪/光感/距离传感器 | 🚧 未移植 | 原厂 4.19 经 SCP 协处理器私有总线 + Nanohub 固件采样（`ACCELHUB`/`ALSPSHUB`/`NANOHUB_MTK_IPI`），物理芯片不挂在 AP I2C 上；主线 7.3.8 无对应 SCP IPI/Nanohub 栈 |
+| Android 音频应用层 | 🚧 未持久启用 | 内核 ALSA 播放与采集硬件通路已做最小安全验证（测后恢复原值、不保存录音）；Android `AudioService` 与持久 Audio HAL 未默认启用 |
+
+---
+
+## 2. 仓库目录结构
+
+与 dandelion 适配直接相关的目录如下（其余为标准 Linux 7.3.8 内核源码树）：
+
+```text
+arch/arm64/boot/dts/mediatek/
+  mt6765-redmi-dandelion.dts        # 本板唯一权威设备树源文件（板级 DTS）
+configs/
+  dandelion-7.3.8.config            # 真机验证的内核配置基线（含 GPU DDK ABI 不变量）
+drivers/
+  media/i2c/hi1337.c                # hi1337 主摄 V4L2 传感器驱动
+  media/platform/mediatek/isp/      # SENINF / CAMSV 接收与 DMA 驱动（含 XSIZE 修复）
+  staging/mtk-connectivity/         # MTK WMT / Wi-Fi (gen4m) / BT / GPS 内核驱动（含 WMT 竞态修复）
+scripts/dandelion/
+  build.sh                          # 内核一键构建与 ABI/内嵌 DTB 自动校验
+  sync_fdt.py                       # .dts -> bringup_fdt_blob.h 同步工具
+  pack_boot.py / verify_boot.py     # 替换内核 Image 并校验基线分区布局
+tools/persist930/                   # 持久化部署、完整性核验与一键回滚脚本（用户自备本地镜像）
+userspace/
+  hal/lights/                       # 背光/灯 AIDL HAL 源码与 VINTF 配置
+  hal/gnss/                         # GNSS AIDL HAL 源码与周期星况上报
+  hal/vibrator/                     # 振动 AIDL HAL 源码（FF_RUMBLE）
+  hal/bt-btlinux/                   # 蓝牙 HIDL btlinux HAL 加固源码与测试
+  hal/wifi/                         # Wi-Fi OSS HAL 补丁、配置与复用说明
+  apps/liveview/                    # LiveView 验证 App 源码（预览/JPEG/手电筒/振动，无音频权限）
+  gnss/                             # GNSS 桥源码、PC 辅助解算脚本、固件哈希提取工具与星历工具
+  bt/ wifi/ gps/ usb-adb/           # 早期已收录的命令行测试器与 USB FFS ADB 守护脚本
+Documentation/dandelion/            # 详细对齐测试报告与分支总览文档
+```
+
+---
+
+## 3. 设备树单一真源
+
+本板在 Linux 中实际使用的设备树源码唯一权威位置为：
 
 `arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dts`
 
-已注册进 `arch/arm64/boot/dts/mediatek/Makefile`（`mt6765-redmi-dandelion.dtb`）。
-
-**为什么改 `.dts` 后还要同步一个头文件？**
-该平台的厂商 LK 不认识现代内核 FDT 布局，内核在 `setup_arch()` 阶段通过
-`drivers/misc/bringup_fdt_override.c` 中的 `bringup_override_fdt()`：
+**为什么改 `.dts` 后还要同步 `bringup_fdt_blob.h`？**
+该平台厂商 LK 不认识现代内核 FDT 布局，内核在 `setup_arch()` 阶段通过 `drivers/misc/bringup_fdt_override.c` 中的 `bringup_override_fdt()`：
 1. 先用 LK 传入的 FDT 做早期内存扫描（`memblock`）与保留区预留；
 2. 再把 `initial_boot_params` 切换到内核 `.rodata` 中内嵌的 `bringup_board_dtb`（定义在 `drivers/misc/bringup_fdt_blob.h`），用于随后的 `unflatten_device_tree()`。
 
-`boot.img` 尾部打包的 DTB 保持与基线 `#212` 完全一致（不动 LK 侧早期显示参数）。LK 传入的 SoC 温度校准数据（`atag,devinfo`）由 `dandelion_publish_devinfo_atag()` 桥接到 `/chosen`，供 DT 中 `thermal-sensor` 的 nvmem cell 读取。
+`boot.img` 尾部打包的 DTB 与基线保持逐字节一致（不动 LK 侧早期显示参数）。LK 传入的 SoC 温度校准数据（`atag,devinfo`）由 `dandelion_publish_devinfo_atag()` 桥接到 `/chosen`，供 DT 中 `thermal-sensor` 的 nvmem cell 读取。
 
-**标准修改流程**：修改 `.dts` 后，运行以下命令更新内嵌 FDT（或直接跑 `build.sh`，它会先自动执行同步）：
+**标准修改流程**：修改 `.dts` 后必须同步内嵌 FDT（`build.sh` 也会自动执行）：
 
 ```bash
 python3 scripts/dandelion/sync_fdt.py          # 从 .dts 生成 bringup_fdt_blob.h
-python3 scripts/dandelion/sync_fdt.py --check  # 校验两者一致，不一致返回非零
+python3 scripts/dandelion/sync_fdt.py --check  # CI 式一致性校验，不一致返回非零
 ```
 
-同步脚本使用 `dtc -I dts -O dtb`（不带 `-@`）；已验证同一份 `.dts` 与真机验证过的 `#215` DTB 字节级一致。
+同步脚本使用 `dtc -I dts -O dtb`（不带 `-@`）生成无 `__symbols__` 扁平节点、与 LK 兼容的内嵌 DTB。
 
-## 构建方法（WSL，例如 Ubuntu-24.04）
+---
 
-依赖：`clang`（已验证 `clang-18.1.3` / `ld.lld-18`）、`dtc`、`bc`、`flex`、`bison`、`libssl-dev`、`python3`。
+## 4. 内核构建
+
+### 依赖环境
+- Linux / WSL 2 发行版（已验证 Ubuntu 24.04）；
+- 编译依赖：`clang`（已验证 `clang-18` / `ld.lld-18`）、`dtc`、`bc`、`flex`、`bison`、`libssl-dev`、`python3`。
+
+> 建议在 Linux 原生文件系统（ext4）中存放本仓库源码。内核源码包含大小写不同的同名头文件（如 `xt_DSCP.h` 与 `xt_dscp.h`）与符号链接，在 Windows NTFS 上直接检出会导致文件丢失。
+
+### 一键构建
 
 ```bash
-# 在仓库根目录（在 WSL 中运行；仓库在 /mnt/f/... 也可编译）
-KBUILD_BUILD_VERSION=216 bash scripts/dandelion/build.sh /root/src/dandelion-out
+# 在仓库根目录运行（在 WSL 中执行）
+KBUILD_BUILD_VERSION=930 bash scripts/dandelion/build.sh /root/src/dandelion-out
 ```
 
-产物（在指定的 `OUT` 目录中）：
-- 内核镜像：`arch/arm64/kernel/Image`（约 49 MB，`kernel.release` 为 `7.3.8-userxd+`）
-- 板级 DTB：`arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dtb`
-- 同树模块：`drivers/staging/mtk-connectivity/` 下的 Wi-Fi / WMT / BT / GPS 等 `.ko`，以及 `mt6357-auxadc.ko`、`mt6357-accdet.ko` 等
+产物（输出在指定的 `OUT` 目录中）：
+- `arch/arm64/boot/Image`：内核镜像（`kernel.release` 为 `7.3.8-userxd+`）；
+- `arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dtb`：板级 DTB；
+- 同树内核模块：含 `drivers/staging/mtk-connectivity/` 下的 WMT/Wi-Fi/BT/GNSS `.ko` 及 `mt6357-auxadc.ko` 等。
 
-`configs/dandelion-7.3.8.config` 是 `#215` 真机验证过的内核 `.config` 基线（`build.sh` 在输出目录没有 `.config` 时自动复制它）。
+`configs/dandelion-7.3.8.config` 为真机验证过的 `.config` 基线（`build.sh` 每次构建都会将其复制到输出目录并执行 `olddefconfig`）。
 
-### GPU DDK 模块 ABI 红线
+---
 
-GPU 内核模块 `pvrsrvkm.ko` 与 `pvr7_compat.ko` 是针对开启 lockdep 的 `7.3.8-userxd+ SMP preempt mod_unload aarch64` ABI 编译的二进制模块（`CONFIG_MODVERSIONS=n`）：
-- **不要**关闭或改变 `LOCKDEP` / `PROVE_LOCKING` / `SMP` / `PREEMPTION` / `MODULE_UNLOAD` 状态；
-- **不要**把 `LOCALVERSION` 从 `-userxd` 改成别的字符串；
-- `build.sh` 每次构建都会自动检查上述配置不变量和 DTB 内嵌正确性。
+## 5. GPU DDK ABI 红线
 
-## 打包与校验 boot.img（不收录闭源文件）
+GPU 内核模块 `pvrsrvkm.ko` 与 `pvr7_compat.ko` 是针对特定内核 ABI 预编译的闭源模块（`CONFIG_MODVERSIONS=n`），其要求的 `vermagic` 与结构体布局必须精确匹配：
 
-仓库**不提交**原厂固件、GPU 闭源 `.ko`、基线 `boot.img` 或任何 `super.img` 内容。
-打包脚本读取本地已有的 `#212` 基线 `boot.img`（默认 SHA256 `98c7570722dc6d82f28fad80e915b905f4d55b0536576b10e6b276f29bbb73d4`），仅替换内核 `Image`（`gzip -9 mtime=0`），逐字节保留 ramdisk、`/init`、cmdline 和尾部 DTB：
+`7.3.8-userxd+ SMP preempt mod_unload aarch64`
+
+因此**严禁**修改以下任何配置项：
+- **不要**关闭或改变 `CONFIG_LOCKDEP` / `CONFIG_PROVE_LOCKING` / `CONFIG_SMP` / `CONFIG_PREEMPTION` / `CONFIG_MODULE_UNLOAD`；
+- **不要**开启 `CONFIG_MODVERSIONS`；
+- **不要**把 `CONFIG_LOCALVERSION` 从 `-userxd` 改成其它字符串。
+
+`scripts/dandelion/build.sh` 每次构建都会自动断言上述配置不变量，并验证 `bringup_fdt_blob.h` 中的 DTB 字节序列精确内嵌于生成的 `Image` 中。
+
+---
+
+## 6. boot.img 打包与校验
+
+仓库**不提交**原厂固件、闭源 GPU `.ko`、基线 `boot.img` 或任何 `super.img` / MIUI `vendor` 二进制内容。
+
+打包脚本读取你**本地合法持有**的基线 `boot.img`，仅替换其中的内核 `Image`（`gzip -9 mtime=0`），逐字节保留 ramdisk、`/init`、cmdline 和尾部 DTB：
 
 ```bash
-python3 scripts/dandelion/pack_boot.py --selftest --baseline F:\9a\work\t207-recovery\baseline-212\boot.img
-python3 scripts/dandelion/pack_boot.py --baseline <基线boot.img> --kernel <OUT>/arch/arm64/kernel/Image --out <输出boot.img>
-python3 scripts/dandelion/verify_boot.py <输出boot.img> --baseline <基线boot.img> --dtb <OUT>/arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dtb
+# 先用本地基线镜像运行自测试（在临时文件进行，测完即删）
+python3 scripts/dandelion/pack_boot.py --selftest --baseline /path/to/baseline-boot.img
+
+# 打包新 boot.img 并校验结构
+python3 scripts/dandelion/pack_boot.py \
+  --baseline /path/to/baseline-boot.img \
+  --kernel /path/to/out/arch/arm64/boot/Image \
+  --out /path/to/output-boot.img
+python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
+  --baseline /path/to/baseline-boot.img \
+  --dtb /path/to/out/arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dtb
 ```
 
-`--selftest` 用原基线内核重新打包并断言结果与基线逐字节完全一致（在临时文件上进行，测完即删）。
+---
 
-## userspace 辅助工具
+## 7. 开源 HAL 与用户态组件
 
-- `userspace/usb-adb/`：加固版 USB FunctionFS ADB 守护脚本 `t208-adb.sh`（替换 `/vendor/etc/init` 下的同名脚本即可持续提供 USB ADB，失败自动回退双 ACM 并退避重试，永不永久退出；配套非特权 bash mock 测试 `test_resilient.bash` 覆盖 9 种异常场景）。
-- `userspace/bt/`：蓝牙 HCI user-channel 双向通信与 MAC 写入回读测试器 `bt_hci_user_test.c`（无 libc 纯 syscall 静态编译）。
+各子目录均附带独立的 `README.md`（说明源码出处、编译方法、配置放置路径与根因注释），所有编译产物均不提交进 Git 历史：
 
+- **Lights / GNSS / Vibrator AIDL HAL**：`userspace/hal/lights/`、`userspace/hal/gnss/`、`userspace/hal/vibrator/`（基于 AOSP 13 `hardware/interfaces` 接口定义，Apache-2.0）。
+- **蓝牙 btlinux HIDL HAL**：`userspace/hal/bt-btlinux/`（基于 AOSP `hardware/interfaces/bluetooth/.../vendor_libs/linux` 开源接口实现加固，包含 `close()`/重开并发安全、mgmt 地址配置快路径与离线 ASan/QEMU 测试）。
+- **Wi-Fi HAL**：`userspace/hal/wifi/`（上游开源 `haretic/android_device_rabbit_r1` 的 `connectivity/wifi_hal` + 本板补丁，以及 AOSP `wpa_supplicant` gen4m 适配配置）。核心要点：
+  - `/dev/wmtWifi` 需设为 `wifi` 组可读写（`1010:1010`, `0660`），否则电源切换超时；
+  - `wpa_supplicant.conf` 必须包含 `p2p_disabled=1`，避免 `wlan0` 被登记到 P2P 接口表导致 AIDL `addStaInterface` 返回 `FAILURE_UNKNOWN`。
+- **相机用户态栈**：OSS `libcamera`（`simple` pipeline + CPU `ipa_soft_simple`）源码来自上游 `libcamera` 开源项目；本分支对 `libcamera` 的本地修复补丁（fd 生命周期所有权、软件 ISP 失败回调保护、手电筒接口、hi1337 增益曲线等）说明见 `Documentation/dandelion/`。相机 HAL 层绝不保存图像到磁盘。
+- **LiveView 验证 App**：`userspace/apps/liveview/`（仅申请 `CAMERA`、`VIBRATE` 与定位权限，不申请任何麦克风/录音权限；JPEG 仅在内存中校验 `FFD8`/`FFD9` 头尾与解码尺寸，不写盘）。
 
-## 当前对齐进度备注（#216）
+---
 
-- **PMIC 8 秒长按电源键硬件复位**：已开启 `CONFIG_KEYBOARD_MTK_PMIC=y`，并在 PMIC `keys` 节点配置 `power-off-time-sec = <0>`（MT6357 `TOP_RST_MISC` 编码 `0` 对应 8 秒，与原厂 4.19 `KPD_PMIC_LPRST_TD` 默认一致）、`mediatek,long-press-mode = <1>`（仅电源键单键触发）。内核死锁时 PMIC 硬件直接拉复位，不依赖 Linux 软件状态。
-- **充电器 BQ25601 输入电压 DPM 修正**：`charger@6b` 的 `input-voltage-limit-microvolt` 从 4.6V（`<0x4630c0>`）改为 4.2V（`<0x401640>`），避免默认 4.6V VINDPM 高于电脑 USB 线 4.58V 工作电压而限制充电功率。
-- `userspace/wifi/` 与 `userspace/gps/` 分别存放基于 nl80211 的 Wi-Fi 射频扫描器和 GPS `/dev/stpgps` NMEA 读取测试器（仓库内附编译脚本 `build_*.sh`）。
+## 8. 部署、持久化与回滚
 
-## 安全注意事项
+> **警告**：`tools/persist930/` 脚本会直接修改设备 `/vendor`（位于 userdata 分区 `mmcblk0p41` 上的 Redroid 根文件系统）和 `boot` 分区。务必先完整阅读脚本头部与 `Documentation/dandelion/alignment-930-overview.md` 的升级/回滚前置条件。
 
-1. 任何时候**只写 `boot` 分区（`/dev/block/mmcblk0p33`）与 userdata 测试文件**；绝不写 `preloader`、GPT、`LK`（`lk`/`lk2`）、`boot0`/`boot1` 或 `tee`。
-2. 内核命令行保留了 `panic=15`。注意内置 T133 返回 REC 驱动 `/dev/t133_return` 的最大超时上限为 **120000 ms**，且每次开机只能 arm 一次。
-3. `wmt_drv` 内核模块在开机后一旦加载应保持常驻（用 `/dev/wmtWifi` 写 `1`/`0` 开关 Wi-Fi 射频），**不要 `rmmod wmt_drv`**（会导致 `kthread_stop` 内核态卡死）。
-4. 当前开发阶段 `ro.adb.secure=0`、SELinux permissive，请只连接自己可信的电脑，不要接入不可信网络。
+- **安装**：将本仓库构建出的模块、用户自行准备的固件、以及 `userspace/hal/` 中编译出的 HAL 二进制与源码整理到工作目录后，使用 `tools/persist930/` 中的部署脚本执行原子写入与 SHA-256 核对。
+- **升级注意**：若设备上曾安装过包含早期红外测试组件的旧版持久层，升级到去红外新版前请先删除旧的红外 4 个文件（`zz930-ir-service`、`zz930-ir.rc`、`zz930-ir.xml`、`android.hardware.consumerir.xml`）并 `sync`，或先做一次干净回滚再重新安装。
+- **完整性核验**：运行 `verify_persist.py` 核对持久文件 SHA-256 与 `boot` / `recovery` 分区哈希。
+- **回滚**：使用 `rollback_all.py` 删除所有新增文件、恢复被替换的原始 `libwifi-hal.so` 与模拟蓝牙 `.sim.rc`、移除空目录，并把 `boot` 刷回原始 `#219` 镜像（`boot` 分区 SHA-256 `11f5f65d84e7a3a8b209d19b2f8ebd826126d862bb42faa8a9d18c368acfa62d`），回滚后逐字节回读校验。
+- **优雅重启**：Android 运行在子 PID 命名空间中，`reboot()` 系统调用会被内核拦截而不执行正常 `kernel_restart`。本分支提供的持久重启脚本通过 `dandelion_normal_reboot` 内核模块直接调用 `kernel_restart(NULL)` / `kernel_restart("recovery")`，从而正常重启进 Android 或进 Recovery，而不是掉回引导异常模式。
+
+---
+
+## 9. GNSS 与广播星历使用
+
+1. **固件合规获取**：仓库不包含 MediaTek 闭源 GPS 固件二进制。`userspace/gnss/extract_gps_fw.py` 可从你本地合法提取的 `libmnl.so` 中按精确偏移与长度提取固件记录，并**强校验记录 SHA-256、头部与尾部标签**，校验通过才写出固件 payload（校验失败立即退出）。
+2. **设备内桥接**：`userspace/gnss/gps_bridge.c` 在设备回环地址 `127.0.0.1` 提供临时 TCP 字节桥到 `/dev/stpgps`（桥客户端断开即自动关闭 `/dev/stpgps`，触发 WMT GPS 下电，最长会话上限 900 秒）。
+3. **PC 辅助定位工具**：`userspace/gnss/gnss_live_agps_feed.py` 自动从德国联邦制图与大地测量局（BKG）公开 HTTP 目录下载当天 IGS 广播星历（`BRDC` RINEX）预载入开源 `opengps-mtk` 解算器，将真实卫星解算的位置和星况通过回环链路送入手机的 AOSP GNSS HAL。**工具不打印、不保存坐标**。
+4. **源码本地独立解算状态**：本分支 GNSS HAL 已验证的是「框架绑定 + 周期星况上报」链路；定位坐标解算当前由 `userspace/gnss/` 的 PC 端开源解算工具完成并推入回环端口，HAL 自身不伪造定位结果。
+
+---
+
+## 10. 分支说明
+
+- **`main`**：默认主分支，整合经过真机验证的 dandelion 7.3.8 内核、开源 HAL 源码、构建与维护工具。
+- **`candidate/dandelion-930`**：本轮相机 / Wi-Fi / 蓝牙 / 背光 / GNSS / 振动全面对齐的开发集成分支（基于 `candidate/dandelion-219` 合并入 `main`）。
+- **`candidate/dandelion-219`**：历史 `#219` 候选基线（包含 M4U IOMMU 端口白名单框架与 RTC 闹钟回调）。
+- **`offline/i3-camsv-pm2-20261228`**：早期离线 CAMSV PM2 实验归档分支，仅作历史参考。
+
+---
+
+## 11. 安全注意事项与红线
+
+1. **分区写入红线**：任何时候**只临时写 `boot` 分区（`/dev/block/mmcblk0p33`）与 userdata 测试文件**；测试结束后必须恢复基线 `boot` 镜像并做 64 MiB 全分区哈希回读校验。**绝不写 `recovery`（`/dev/block/mmcblk0p2`）、`preloader`、GPT、`lk`/`lk2`、`boot0`/`boot1` 或 `tee`**。
+2. **WMT 模块红线**：`wmt_drv` 一旦加载应保持常驻（Wi-Fi 射频开关只写 `/dev/wmtWifi` 的 `1`/`0` 单字节），**绝不 `rmmod wmt_drv`**（会触发 `kthread_stop` 内核卡死）。
+3. **看门狗与异常重启**：内核命令行保留 `panic=15`。内置 T133 返回 Recovery 驱动 `/dev/t133_return` 的最大超时上限为 **120000 ms**，每次开机只能 arm 一次。
+4. **调试期暴露面**：当前开发阶段 `ro.adb.secure=0`、SELinux 为 permissive/disabled，请只连接可信电脑，切勿在不可信公共网络暴露 ADB 或调试端口。
+5. **隐私红线**：相机测试不保存/外传图像；GNSS 工具不记录坐标；任何测试程序均不授予、不请求麦克风录音权限（`RECORD_AUDIO`）。
+
+---
+
+## 12. 测试报告与文档
+
+- [功能对齐与持久化总览](Documentation/dandelion/alignment-930-overview.md)：架构说明、根因对照、快速上手与回滚清单。
+- [完整真机对齐测试报告（脱敏版）](Documentation/dandelion/alignment-930-test-report.md)：包含 Wi-Fi/BT 全协议栈测试、相机 30 fps 长稳 soak、20 步全量回滚往返验证、55 项持久文件哈希一致性核验等原始数据（SSID、MAC、周边设备名与设备序列号已脱敏）。
+
+---
+
+## 13. 许可与合规声明
+
+- **内核源码**：遵循 Linux 内核 **GPL-2.0** 许可（见根目录 `COPYING` 及各源文件 SPDX 标识）。
+- **用户态 HAL 与工具**：源自 AOSP 13 的 HAL 代码遵循 **Apache-2.0**；相机相关说明对应的上游 `libcamera` 遵循 **GPL-2.0**（本仓库提供对应的源码与本地修改补丁）；PC 端 GNSS 解算脚本调用 GPL-2.0 开源项目 `opengps-mtk`；Wi-Fi HAL 补丁基于公开开源仓库 `haretic/android_device_rabbit_r1`。
+- **不包含闭源二进制**：本仓库不托管任何小米 MIUI 用户态二进制、提取的芯片固件文件、闭源 PowerVR 内核模块或整机镜像；这些组件如需使用，须由使用者从自有合法渠道本地获取并自行承担其许可约束。

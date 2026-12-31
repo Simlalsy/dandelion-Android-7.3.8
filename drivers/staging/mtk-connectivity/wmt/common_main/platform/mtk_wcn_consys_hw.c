@@ -108,6 +108,13 @@ static OSAL_UNSLEEPABLE_LOCK g_sleep_counter_spinlock;
 
 static atomic_t g_probe_called = ATOMIC_INIT(0);
 
+static bool mtk_wcn_consys_drv_registered;
+static bool mtk_wcn_consys_hw_initialized;
+static bool mtk_wcn_consys_pmic_registered;
+static bool mtk_wcn_consys_pm_notifier_registered;
+static bool mtk_wcn_consys_resume_worker_initialized;
+static bool mtk_wcn_consys_dump_util_initialized;
+
 static struct notifier_block connsys_pm_notifier;
 
 #ifdef CONFIG_OF
@@ -249,6 +256,7 @@ static VOID mtk_wcn_get_regmap(struct platform_device *pdev)
 	}
 
 	pmic_pdev = of_find_device_by_node(pmic_node);
+	of_node_put(pmic_node);
 	if (!pmic_pdev) {
 		WMT_PLAT_PR_INFO("get pmic_pdev fail\n");
 		return;
@@ -257,6 +265,7 @@ static VOID mtk_wcn_get_regmap(struct platform_device *pdev)
 	chip = dev_get_drvdata(&(pmic_pdev->dev));
 	if (!chip) {
 		WMT_PLAT_PR_INFO("get chip fail\n");
+		put_device(&(pmic_pdev->dev));
 		return;
 	}
 
@@ -265,6 +274,7 @@ static VOID mtk_wcn_get_regmap(struct platform_device *pdev)
 		g_regmap = NULL;
 		WMT_PLAT_PR_INFO("get regmap fail\n");
 	}
+	put_device(&(pmic_pdev->dev));
 }
 #endif
 
@@ -368,6 +378,8 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 	UINT32 pinmux = 0;
 	struct device_node *pinctl_node = NULL, *pins_node = NULL;
 	UINT8 __iomem *pConnsysEmiStart = NULL;
+	P_CONSYS_EMI_ADDR_INFO emi;
+	bool runtime_pm_active = false;
 
 	if (pdev)
 		g_pdev = pdev;
@@ -379,11 +391,21 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 	wmt_consys_ic_ops = mtk_wcn_get_consys_ic_ops();
 	if (!wmt_consys_ic_ops) {
 		WMT_PLAT_PR_INFO("wmt_consys_ic_ops is NULL\n");
+		g_pdev = NULL;
 		return -1;
 	}
 
-	if (wmt_allocate_connsys_emi(pdev) < 0)
-		wmt_allocate_connsys_emi_by_lk2(pdev);
+	if (wmt_allocate_connsys_emi(pdev) < 0 &&
+	    wmt_allocate_connsys_emi_by_lk2(pdev) < 0) {
+		iRet = -ENODEV;
+		goto err_probe;
+	}
+	emi = mtk_wcn_consys_soc_get_emi_phy_add();
+	if (!gConEmiPhyBase || !emi ||
+	    gConEmiSize < (u64)emi->emi_core_dump_offset + CONSYS_EMI_MEM_SIZE) {
+		iRet = -EINVAL;
+		goto err_probe;
+	}
 
 	wmt_thermal_register(pdev);
 
@@ -393,6 +415,7 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 				wmt_consys_ic_ops->consys_ic_store_pdev(pdev);
 			pm_runtime_enable(&pdev->dev);
 			dev_pm_syscore_device(&pdev->dev, true);
+			runtime_pm_active = true;
 		}
 	}
 
@@ -402,7 +425,7 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 		iRet = -1;
 
 	if (iRet)
-		return iRet;
+		goto err_probe;
 
 	if (wmt_consys_ic_ops->consys_ic_clk_get_from_dts)
 		iRet = wmt_consys_ic_ops->consys_ic_clk_get_from_dts(pdev);
@@ -410,31 +433,34 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 		iRet = -1;
 
 	if (iRet)
-		return iRet;
+		goto err_probe;
 
-	if (gConEmiPhyBase) {
-		/* set emi mpu permission before access it */
-		if (wmt_consys_ic_ops->consys_ic_emi_mpu_set_region_protection)
-			wmt_consys_ic_ops->consys_ic_emi_mpu_set_region_protection();
+	/* set emi mpu permission before access it */
+	if (wmt_consys_ic_ops->consys_ic_emi_mpu_set_region_protection)
+		wmt_consys_ic_ops->consys_ic_emi_mpu_set_region_protection();
 
-		pConnsysEmiStart = ioremap(gConEmiPhyBase, gConEmiSize);
-		WMT_PLAT_PR_INFO("Clearing Connsys EMI (virtual(0x%p) physical(0x%pa)) %llu bytes\n",
-				   pConnsysEmiStart, &gConEmiPhyBase, gConEmiSize);
-		memset_io(pConnsysEmiStart, 0, gConEmiSize);
-		iounmap(pConnsysEmiStart);
-		pConnsysEmiStart = NULL;
-
-		if (wmt_consys_ic_ops->consys_ic_emi_set_remapping_reg)
-			wmt_consys_ic_ops->consys_ic_emi_set_remapping_reg();
-		if (wmt_consys_ic_ops->consys_ic_emi_coredump_remapping)
-			wmt_consys_ic_ops->consys_ic_emi_coredump_remapping(&pEmibaseaddr, 1);
-#ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
-		if (wmt_consys_ic_ops->consys_ic_dedicated_log_path_init)
-			wmt_consys_ic_ops->consys_ic_dedicated_log_path_init(pdev);
-#endif
-	} else {
-		WMT_PLAT_PR_ERR("consys emi memory address gConEmiPhyBase invalid\n");
+	pConnsysEmiStart = ioremap(gConEmiPhyBase, gConEmiSize);
+	if (!pConnsysEmiStart) {
+		iRet = -ENOMEM;
+		goto err_probe;
 	}
+	WMT_PLAT_PR_INFO("Clearing Connsys EMI (virtual(0x%p) physical(0x%pa)) %llu bytes\n",
+			   pConnsysEmiStart, &gConEmiPhyBase, gConEmiSize);
+	memset_io(pConnsysEmiStart, 0, gConEmiSize);
+	iounmap(pConnsysEmiStart);
+	pConnsysEmiStart = NULL;
+
+	if (wmt_consys_ic_ops->consys_ic_emi_set_remapping_reg)
+		wmt_consys_ic_ops->consys_ic_emi_set_remapping_reg();
+	if (wmt_consys_ic_ops->consys_ic_emi_coredump_remapping) {
+		iRet = wmt_consys_ic_ops->consys_ic_emi_coredump_remapping(&pEmibaseaddr, 1);
+		if (iRet)
+			goto err_probe;
+	}
+#ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
+	if (wmt_consys_ic_ops->consys_ic_dedicated_log_path_init)
+		wmt_consys_ic_ops->consys_ic_dedicated_log_path_init(pdev);
+#endif
 
 #ifdef CONFIG_MTK_HIBERNATION
 	WMT_PLAT_PR_INFO("register connsys restore cb for complying with IPOH function\n");
@@ -472,7 +498,9 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 				WMT_PLAT_PR_INFO("GPS LNA gpio pin number:%d, pinmux:0x%08x.\n",
 						   gps_lna_pin_num, pinmux);
 			}
+			of_node_put(pins_node);
 		}
+		of_node_put(pinctl_node);
 	}
 
 	wifi_ant_swap_gpio_pin_num = of_get_named_gpio(pdev->dev.of_node, "wifi_ant_swap_gpio", 0);
@@ -488,18 +516,48 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 	osal_sleepable_lock_init(&g_adie_chipid_lock);
 
 	INIT_WORK(&plt_resume_worker, plat_resume_handler);
+	mtk_wcn_consys_resume_worker_initialized = true;
 
 	atomic_set(&g_probe_called, 1);
 
 	return 0;
+
+err_probe:
+	if (wmt_consys_ic_ops->consys_ic_release_dts_resources)
+		wmt_consys_ic_ops->consys_ic_release_dts_resources();
+	if (runtime_pm_active) {
+		dev_pm_syscore_device(&pdev->dev, false);
+		pm_runtime_disable(&pdev->dev);
+	}
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
+	g_regmap = NULL;
+#endif
+	consys_pinctrl = NULL;
+	gConEmiPhyBase = 0;
+	gConEmiSize = 0;
+	g_pdev = NULL;
+	wmt_consys_ic_ops = NULL;
+	atomic_set(&g_probe_called, 0);
+	return iRet;
 }
 
 static void mtk_wmt_remove(struct platform_device *pdev)
 {
+	mtk_wcn_consys_hw_quiesce();
+
 	if (wmt_consys_ic_ops->consys_ic_need_store_pdev) {
-		if (wmt_consys_ic_ops->consys_ic_need_store_pdev() == MTK_WCN_BOOL_TRUE)
+		if (wmt_consys_ic_ops->consys_ic_need_store_pdev() == MTK_WCN_BOOL_TRUE) {
+			dev_pm_syscore_device(&pdev->dev, false);
 			pm_runtime_disable(&pdev->dev);
+		}
 	}
+
+	if (wmt_consys_ic_ops->consys_ic_release_dts_resources)
+		wmt_consys_ic_ops->consys_ic_release_dts_resources();
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
+	g_regmap = NULL;
+#endif
+	consys_pinctrl = NULL;
 
 #ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
 	if (wmt_consys_ic_ops->consys_ic_dedicated_log_path_deinit)
@@ -508,8 +566,9 @@ static void mtk_wmt_remove(struct platform_device *pdev)
 	if (wmt_consys_ic_ops->consys_ic_emi_coredump_remapping)
 		wmt_consys_ic_ops->consys_ic_emi_coredump_remapping(&pEmibaseaddr, 0);
 
-	if (g_pdev)
-		g_pdev = NULL;
+	gConEmiPhyBase = 0;
+	gConEmiSize = 0;
+	g_pdev = NULL;
 
 	osal_unsleepable_lock_deinit(&g_sleep_counter_spinlock);
 	osal_sleepable_lock_deinit(&g_adie_chipid_lock);
@@ -1078,86 +1137,119 @@ INT32 mtk_wcn_consys_hw_restore(struct device *device)
 	return 0;
 }
 
-/*
- * Init may be reached from the in-kernel launcher and from the
- * wmtdetect ioctl, and deinit from both the WMT core teardown and module
- * exit; keep both idempotent so the platform driver is registered at
- * most once and always unregistered before the module goes away.
- */
-static bool mtk_wcn_consys_drv_registered;
+VOID mtk_wcn_consys_hw_quiesce(VOID)
+{
+	if (mtk_wcn_consys_pm_notifier_registered) {
+		unregister_pm_notifier(&connsys_pm_notifier);
+		mtk_wcn_consys_pm_notifier_registered = false;
+	}
+	if (mtk_wcn_consys_resume_worker_initialized) {
+		cancel_work_sync(&plt_resume_worker);
+		mtk_wcn_consys_resume_worker_initialized = false;
+	}
+}
 
 INT32 mtk_wcn_consys_hw_init(VOID)
 {
 	INT32 iRet = -1, retry = 0;
+	P_WMT_CONSYS_IC_OPS ops;
 
-	if (mtk_wcn_consys_drv_registered)
+	if (mtk_wcn_consys_hw_initialized)
 		return 0;
 
 	iRet = platform_driver_register(&mtk_wmt_dev_drv);
-	if (iRet)
+	if (iRet) {
 		WMT_PLAT_PR_ERR("WMT platform driver registered failed(%d)\n", iRet);
-	else {
-		while (atomic_read(&g_probe_called) == 0 && retry < 100) {
-			osal_sleep_ms(50);
-			retry++;
-			WMT_PLAT_PR_INFO("g_probe_called = 0, retry = %d\n", retry);
-		}
-	}
-
-	/* the stock code dereferenced the NULL ops below when probe never ran */
-	if (iRet || atomic_read(&g_probe_called) == 0 || !wmt_consys_ic_ops) {
-		WMT_PLAT_PR_ERR("no mediatek,mt6765-consys device probed, CONSYS unusable\n");
-		if (!iRet)
-			platform_driver_unregister(&mtk_wmt_dev_drv);
-		return -ENODEV;
+		return iRet;
 	}
 	mtk_wcn_consys_drv_registered = true;
 
-	if (wmt_consys_ic_ops->consys_ic_pmic_register_device) {
-		iRet = wmt_consys_ic_ops->consys_ic_pmic_register_device();
-		if (iRet)
-			WMT_PLAT_PR_ERR("WMT PMIC registered failed(%d)\n", iRet);
+	while (atomic_read(&g_probe_called) == 0 && retry < 100) {
+		osal_sleep_ms(50);
+		retry++;
+		WMT_PLAT_PR_INFO("g_probe_called = 0, retry = %d\n", retry);
 	}
 
-	if (wmt_consys_ic_ops->consys_ic_clock_register_device) {
-		iRet = wmt_consys_ic_ops->consys_ic_clock_register_device();
+	/* the stock code dereferenced the NULL ops below when probe never ran */
+	if (atomic_read(&g_probe_called) == 0 || !wmt_consys_ic_ops) {
+		WMT_PLAT_PR_ERR("no mediatek,mt6765-consys device probed, CONSYS unusable\n");
+		iRet = -ENODEV;
+		goto err_rollback;
+	}
+	ops = wmt_consys_ic_ops;
+
+	if (ops->consys_ic_pmic_register_device) {
+		iRet = ops->consys_ic_pmic_register_device();
+		if (iRet) {
+			WMT_PLAT_PR_ERR("WMT PMIC registered failed(%d)\n", iRet);
+			goto err_rollback;
+		}
+		mtk_wcn_consys_pmic_registered = true;
+	}
+
+	if (ops->consys_ic_clock_register_device) {
+		iRet = ops->consys_ic_clock_register_device();
 		if (iRet)
 			WMT_PLAT_PR_ERR("WMT clock registered failed(%d)\n", iRet);
 	}
 
 #if WMT_DBG_SUPPORT
 	mtk_wcn_dump_util_init(mtk_wcn_consys_soc_chipid());
+	mtk_wcn_consys_dump_util_initialized = true;
 #endif
 
 	connsys_pm_notifier.notifier_call = connsys_pm_notifier_callback;
 	iRet = register_pm_notifier(&connsys_pm_notifier);
-	if (iRet < 0)
+	if (iRet) {
 		pr_notice("[%s] register_pm_notifier fail %d\n", __func__, iRet);
+		goto err_rollback;
+	}
+	mtk_wcn_consys_pm_notifier_registered = true;
+	mtk_wcn_consys_hw_initialized = true;
 
+	return 0;
+
+err_rollback:
+	(void)mtk_wcn_consys_hw_deinit();
 	return iRet;
-
 }
 
 INT32 mtk_wcn_consys_hw_deinit(VOID)
 {
-	if (!mtk_wcn_consys_drv_registered)
-		return 0;
-	mtk_wcn_consys_drv_registered = false;
+	P_WMT_CONSYS_IC_OPS ops = wmt_consys_ic_ops;
 
-	if (pEmibaseaddr) {
-		if (wmt_consys_ic_ops->consys_ic_emi_coredump_remapping)
-			wmt_consys_ic_ops->consys_ic_emi_coredump_remapping(&pEmibaseaddr, 0);
-	}
+	if (!mtk_wcn_consys_drv_registered && !mtk_wcn_consys_hw_initialized &&
+	    !mtk_wcn_consys_pmic_registered && !mtk_wcn_consys_pm_notifier_registered &&
+	    !mtk_wcn_consys_resume_worker_initialized && !mtk_wcn_consys_dump_util_initialized)
+		return 0;
+
+	mtk_wcn_consys_hw_initialized = false;
+	mtk_wcn_consys_hw_quiesce();
+
+	if (pEmibaseaddr && ops && ops->consys_ic_emi_coredump_remapping)
+		ops->consys_ic_emi_coredump_remapping(&pEmibaseaddr, 0);
 #ifdef CONFIG_MTK_HIBERNATION
-	unregister_swsusp_restore_noirq_func(ID_M_CONNSYS);
+	if (mtk_wcn_consys_drv_registered)
+		unregister_swsusp_restore_noirq_func(ID_M_CONNSYS);
 #endif
 
 #if WMT_DBG_SUPPORT
-	mtk_wcn_dump_util_destroy();
+	if (mtk_wcn_consys_dump_util_initialized) {
+		mtk_wcn_dump_util_destroy();
+		mtk_wcn_consys_dump_util_initialized = false;
+	}
 #endif
 
-	platform_driver_unregister(&mtk_wmt_dev_drv);
-	unregister_pm_notifier(&connsys_pm_notifier);
+	if (mtk_wcn_consys_pmic_registered) {
+		if (ops && ops->consys_ic_pmic_unregister_device)
+			ops->consys_ic_pmic_unregister_device();
+		mtk_wcn_consys_pmic_registered = false;
+	}
+
+	if (mtk_wcn_consys_drv_registered) {
+		platform_driver_unregister(&mtk_wmt_dev_drv);
+		mtk_wcn_consys_drv_registered = false;
+	}
 
 	if (wmt_consys_ic_ops)
 		wmt_consys_ic_ops = NULL;

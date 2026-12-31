@@ -219,9 +219,8 @@ INT32 wmt_klaunch_ul_cmd(const PUINT8 pCmdStr)
 }
 
 /*
- * Run once from module init. Failures are logged and the module stays
- * loaded (with /dev/wmtdetect) so the stock daemons or a retry after
- * rmmod can still be used.
+ * Run once from module init. A failure rolls back any partial bring-up and is
+ * returned to wmt_detect, which must fail the wmt_drv module load.
  */
 INT32 wmt_klaunch_start(VOID)
 {
@@ -237,14 +236,15 @@ INT32 wmt_klaunch_start(VOID)
 	ret = wmt_plat_consys_hw_init();
 	if (ret) {
 		WMT_ERR_FUNC("klaunch: CONSYS platform init failed (%d), WMT not started\n", ret);
-		return ret;
+		goto err_rollback;
 	}
 
 	chipid = wmt_plat_get_soc_chipid();
 	if (chipid != WMT_KLAUNCH_CHIPID) {
 		WMT_ERR_FUNC("klaunch: unexpected SoC chip id 0x%x (want 0x%x), WMT not started\n",
 			     chipid, WMT_KLAUNCH_CHIPID);
-		return -ENODEV;
+		ret = -ENODEV;
+		goto err_rollback;
 	}
 	mtk_wcn_wmt_set_chipid(chipid);
 	wmt_detect_set_chip_type(chipid);
@@ -258,25 +258,30 @@ INT32 wmt_klaunch_start(VOID)
 	if (ret) {
 		WMT_ERR_FUNC("klaunch: %s not found (%d); load wmt_drv after the firmware partition is mounted\n",
 			     WMT_KLAUNCH_CFG, ret);
-		return ret;
+		goto err_rollback;
 	}
 	release_firmware(cfg);
 
 	ret = mtk_wcn_common_drv_init();
 	if (ret) {
 		WMT_ERR_FUNC("klaunch: WMT core init failed (%d)\n", ret);
-		return ret;
+		goto err_rollback;
 	}
 
 	ret = wmt_dev_set_stp_mode(WMT_KLAUNCH_STP_MODE);
 	if (ret) {
 		WMT_ERR_FUNC("klaunch: setting STP mode 0x%x failed (%d)\n",
 			     WMT_KLAUNCH_STP_MODE, ret);
-		return ret;
+		goto err_rollback;
 	}
 	wmt_lib_set_stp_wmt_last_close(0);
 
 	WMT_INFO_FUNC("klaunch: WMT ready for chip 0x%x (CONSYS powers on with the first function)\n",
 		      chipid);
 	return 0;
+
+err_rollback:
+	mtk_wcn_common_drv_exit();
+	mtk_wcn_consys_hw_deinit();
+	return ret;
 }

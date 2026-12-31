@@ -1,0 +1,36 @@
+diff --git a/wifi_hal_common.cpp b/wifi_hal_common.cpp
+--- a/wifi_hal_common.cpp
++++ b/wifi_hal_common.cpp
+@@ -115,12 +115,12 @@
+                 << strerror(errno) << ", " << errno;
+     return -1;
+   }
+-  fd = TEMP_FAILURE_RETRY(open(WIFI_DRIVER_STATE_CTRL_PARAM, O_WRONLY));
++  fd = TEMP_FAILURE_RETRY(open(WIFI_DRIVER_STATE_CTRL_PARAM, O_WRONLY | O_NOFOLLOW | O_CLOEXEC));
+   if (fd < 0) {
+     PLOG(ERROR) << "Failed to open driver state control param";
+     return -1;
+   }
+-  len = strlen(state) + 1;
++  len = strlen(state);
+   if (TEMP_FAILURE_RETRY(write(fd, state, len)) != len) {
+     PLOG(ERROR) << "Failed to write driver state control param";
+     ret = -1;
+@@ -131,6 +131,9 @@
+ #endif
+ 
+ int is_wifi_driver_loaded() {
++#if defined(WIFI_DRIVER_STATE_CTRL_PARAM) && !defined(WIFI_DRIVER_MODULE_PATH)
++  return is_driver_loaded;
++#else
+   char driver_status[PROPERTY_VALUE_MAX];
+ #ifdef WIFI_DRIVER_MODULE_PATH
+   FILE *proc;
+@@ -175,6 +178,7 @@
+ #else
+   return 1;
+ #endif
++#endif
+ }
+ 
+ int wifi_load_driver() {

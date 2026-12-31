@@ -879,7 +879,7 @@ INT32 wmt_dev_set_stp_mode(ULONG arg)
 	pOp = wmt_lib_get_free_op();
 	if (!pOp) {
 		WMT_INFO_FUNC("get_free_lxop fail\n");
-		return 0;
+		return -EAGAIN;
 	}
 	pSignal = &pOp->signal;
 	pOp->op.opId = WMT_OPID_HIF_CONF;
@@ -1508,6 +1508,11 @@ static INT32 WMT_open(struct inode *inode, struct file *file)
 {
 	LONG ret;
 
+#ifdef MODULE
+	if (module_is_coming(THIS_MODULE))
+		return -EAGAIN;
+#endif
+
 	WMT_INFO_FUNC("major %d minor %d (pid %d)\n", imajor(inode), iminor(inode), current->pid);
 	ret = wait_event_timeout(gWmtInitWq, gWmtInitStatus == WMT_INIT_DONE, msecs_to_jiffies(WMT_DEV_INIT_TO_MS));
 	if (!ret) {
@@ -1574,6 +1579,7 @@ static INT32 WMT_mmap(struct file *pFile, struct vm_area_struct *pVma)
 }
 
 const struct file_operations gWmtFops = {
+	.owner = THIS_MODULE,
 	.open = WMT_open,
 	.release = WMT_close,
 	.read = WMT_read,
@@ -1610,9 +1616,7 @@ UINT8 wmt_dev_is_close(VOID)
 static INT32 WMT_init(VOID)
 {
 	dev_t devID = MKDEV(gWmtMajor, 0);
-	INT32 cdevErr = -1;
-	INT32 ret = -1;
-	INT32 regErr = -1;
+	INT32 ret;
 	ENUM_WMT_CHIP_TYPE chip_type;
 
 	WMT_DBG_FUNC("WMT Version= %s DATE=%s\n", MTK_WMT_VERSION, MTK_WMT_DATE);
@@ -1625,38 +1629,46 @@ static INT32 WMT_init(VOID)
 
 	osal_unsleepable_lock_init(&g_temp_query_spinlock);
 
-#if (MTK_WCN_REMOVE_KO)
-	/* called in do_common_drv_init() */
-#else
-	mtk_wcn_hif_sdio_drv_init();
+#if !MTK_WCN_REMOVE_KO
+	/* The detector and HIF register the same mtk_sdio_client bus name. */
+	sdio_detect_exit();
+	ret = mtk_wcn_hif_sdio_drv_init();
+	if (ret)
+		goto err_lock;
 #endif
-	stp_drv_init();
+	ret = stp_drv_init();
+	if (ret)
+		goto err_hif;
 
 	ret = register_chrdev_region(devID, WMT_DEV_NUM, WMT_DRIVER_NAME);
 	if (ret) {
 		WMT_ERR_FUNC("fail to register chrdev\n");
-		gWmtInitStatus = WMT_INIT_NOT_START;
-		return ret;
+		goto err_stp;
 	}
-	regErr = 0;
 
 	cdev_init(&gWmtCdev, &gWmtFops);
 	gWmtCdev.owner = THIS_MODULE;
 
-	cdevErr = cdev_add(&gWmtCdev, devID, WMT_DEV_NUM);
-	if (cdevErr) {
-		WMT_ERR_FUNC("cdev_add() fails (%d)\n", cdevErr);
-		goto error;
+	ret = cdev_add(&gWmtCdev, devID, WMT_DEV_NUM);
+	if (ret) {
+		WMT_ERR_FUNC("cdev_add() fails (%d)\n", ret);
+		goto err_region;
 	}
 	WMT_INFO_FUNC("driver(major %d) installed\n", gWmtMajor);
 
 #if WMT_CREATE_NODE_DYNAMIC
 	wmt_class = class_create("stpwmt");
-	if (IS_ERR(wmt_class))
-		goto error;
+	if (IS_ERR(wmt_class)) {
+		ret = PTR_ERR(wmt_class);
+		wmt_class = NULL;
+		goto err_cdev;
+	}
 	wmt_dev = device_create(wmt_class, NULL, devID, NULL, "stpwmt");
-	if (IS_ERR(wmt_dev))
-		goto error;
+	if (IS_ERR(wmt_dev)) {
+		ret = PTR_ERR(wmt_dev);
+		wmt_dev = NULL;
+		goto err_class;
+	}
 #endif
 
 #if 0
@@ -1706,10 +1718,9 @@ static INT32 WMT_init(VOID)
 	if (chip_type == WMT_CHIP_TYPE_SOC)
 		wmt_dev_bgw_desense_init();
 
+	INIT_WORK(&gPwrOnOffWork, wmt_pwr_on_off_handler);
 	gWmtInitStatus = WMT_INIT_DONE;
 	wake_up(&gWmtInitWq);
-
-	INIT_WORK(&gPwrOnOffWork, wmt_pwr_on_off_handler);
 #ifdef CONFIG_EARLYSUSPEND
 	register_early_suspend(&wmt_early_suspend_handler);
 	WMT_INFO_FUNC("register_early_suspend finished\n");
@@ -1739,31 +1750,27 @@ static INT32 WMT_init(VOID)
 	return 0;
 
 error:
-	wmt_lib_deinit();
-#if CFG_WMT_DBG_SUPPORT
-	wmt_dev_dbg_remove();
-#endif
-	wmt_dev_user_proc_remove();
 #if WMT_CREATE_NODE_DYNAMIC
-	if (!(IS_ERR(wmt_dev)))
-		device_destroy(wmt_class, devID);
-	if (!(IS_ERR(wmt_class))) {
-		class_destroy(wmt_class);
-		wmt_class = NULL;
-	}
+	device_destroy(wmt_class, devID);
+	wmt_dev = NULL;
+err_class:
+	class_destroy(wmt_class);
+	wmt_class = NULL;
+err_cdev:
 #endif
-
-	if (cdevErr == 0)
-		cdev_del(&gWmtCdev);
-
-	/* the stock code tested ret, leaking the region when wmt_lib_init() failed */
-	if (regErr == 0)
-		unregister_chrdev_region(devID, WMT_DEV_NUM);
-
+	cdev_del(&gWmtCdev);
+err_region:
+	unregister_chrdev_region(devID, WMT_DEV_NUM);
+err_stp:
+	stp_drv_exit();
+err_hif:
+#if !MTK_WCN_REMOVE_KO
+	mtk_wcn_hif_sdio_driver_exit();
+err_lock:
+#endif
+	osal_unsleepable_lock_deinit(&g_temp_query_spinlock);
 	gWmtInitStatus = WMT_INIT_NOT_START;
-	WMT_ERR_FUNC("fail\n");
-
-	return -1;
+	return ret;
 }
 
 static VOID WMT_exit(VOID)
@@ -1773,7 +1780,6 @@ static VOID WMT_exit(VOID)
 	if (gWmtInitStatus != WMT_INIT_DONE)
 		return;
 
-	osal_unsleepable_lock_deinit(&g_temp_query_spinlock);
 #ifdef CONFIG_EARLYSUSPEND
 	unregister_early_suspend(&wmt_early_suspend_handler);
 	WMT_INFO_FUNC("unregister_early_suspend finished\n");
@@ -1787,23 +1793,22 @@ static VOID WMT_exit(VOID)
 #endif
 #endif /* CONFIG_EARLYSUSPEND */
 
+	cancel_work_sync(&gPwrOnOffWork);
 	wmt_dev_patch_info_free();
 	mtk_wcn_stp_uart_drv_exit();
 	mtk_wcn_stp_sdio_drv_exit();
 
 	wmt_dev_bgw_desense_deinit();
-
 	wmt_lib_register_thermal_ctrl_cb(NULL);
-
-	wmt_lib_deinit();
 
 #if CFG_WMT_DBG_SUPPORT
 	wmt_dev_dbg_remove();
 #endif
 	wmt_dev_user_proc_remove();
-
 	wmt_dev_proc_deinit();
 	wmt_alarm_deinit();
+	wmt_lib_deinit();
+	osal_unsleepable_lock_deinit(&g_temp_query_spinlock);
 
 #if WMT_CREATE_NODE_DYNAMIC
 	if (wmt_dev) {

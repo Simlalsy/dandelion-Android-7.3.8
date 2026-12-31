@@ -373,16 +373,26 @@ INT32 wmt_plat_init(P_PWR_SEQ_TIME pPwrSeqTime, UINT32 co_clock_type)
 
 	/* register to cmb_stub */
 	iret = mtk_wcn_cmb_stub_reg(&stub_cb);
+	if (iret)
+		return iret;
 
 	/*init wmt function ctrl wakelock if wake lock is supported by host platform */
 	osal_strcpy(wmt_wake_lock.name, "wmtFuncCtrl");
 	wmt_wake_lock.init_flag = 0;
-	osal_wake_lock_init(&wmt_wake_lock);
+	iret = osal_wake_lock_init(&wmt_wake_lock);
+	if (iret)
+		goto err_stub;
 	osal_sleepable_lock_init(&gOsSLock);
 
 	/* init hw */
-	if (wmt_detect_get_chip_type() != WMT_CHIP_TYPE_SOC)
-		iret += mtk_wcn_cmb_hw_init(pPwrSeqTime);
+	if (wmt_detect_get_chip_type() != WMT_CHIP_TYPE_SOC) {
+		iret = mtk_wcn_cmb_hw_init(pPwrSeqTime);
+		if (iret) {
+			osal_sleepable_lock_deinit(&gOsSLock);
+			osal_wake_lock_deinit(&wmt_wake_lock);
+			goto err_stub;
+		}
+	}
 
 	spin_lock_init(&g_bgf_irq_lock.lock);
 
@@ -391,6 +401,10 @@ INT32 wmt_plat_init(P_PWR_SEQ_TIME pPwrSeqTime, UINT32 co_clock_type)
 	WMT_DBG_FUNC("WMT-PLAT: ALPS platform init (%d)\n", iret);
 
 	return 0;
+
+err_stub:
+	mtk_wcn_cmb_stub_unreg();
+	return iret;
 }
 
 INT32 wmt_plat_deinit(VOID)
@@ -410,7 +424,7 @@ INT32 wmt_plat_deinit(VOID)
 	WMT_DBG_FUNC("destroy wmt_wake_lock\n");
 	WMT_DBG_FUNC("WMT-PLAT: ALPS platform init (%d)\n", iret);
 
-	return 0;
+	return iret;
 }
 
 INT32 wmt_plat_sdio_ctrl(WMT_SDIO_SLOT_NUM sdioPortType, ENUM_FUNC_STATE on)

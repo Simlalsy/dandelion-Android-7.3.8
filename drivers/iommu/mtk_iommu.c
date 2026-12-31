@@ -1111,6 +1111,31 @@ static struct iommu_group *mtk_iommu_device_group(struct device *dev)
 	return group;
 }
 
+/*
+ * MT6765: an absent or empty "mediatek,mt6765-iommu-ports" property keeps every
+ * consumer on its existing direct-DMA path. Only listed ports, in the
+ * MTK_M4U_ID(larb, port) encoding used by the iommus and m4u DT bindings, are
+ * allowed to attach to an M4U domain. Other MediaTek IOMMU variants are unchanged.
+ */
+static bool mtk_iommu_mt6765_port_allowed(struct device_node *np, u32 id)
+{
+	const char *prop = "mediatek,mt6765-iommu-ports";
+	u32 allowed;
+	int i, count;
+
+	if (!of_device_is_compatible(np, "mediatek,mt6765-m4u"))
+		return true;
+
+	count = of_property_count_u32_elems(np, prop);
+	for (i = 0; i < count; i++) {
+		if (of_property_read_u32_index(np, prop, i, &allowed))
+			return false;
+		if (allowed == id)
+			return true;
+	}
+	return false;
+}
+
 static int mtk_iommu_of_xlate(struct device *dev,
 			      const struct of_phandle_args *args)
 {
@@ -1120,6 +1145,12 @@ static int mtk_iommu_of_xlate(struct device *dev,
 		dev_err(dev, "invalid #iommu-cells(%d) property for IOMMU\n",
 			args->args_count);
 		return -EINVAL;
+	}
+
+	if (!mtk_iommu_mt6765_port_allowed(args->np, args->args[0])) {
+		dev_info(dev, "M4U port %#x is not listed for translation; keeping direct DMA\n",
+			 args->args[0]);
+		return -ENODEV;
 	}
 
 	if (!dev_iommu_priv_get(dev)) {
@@ -1440,6 +1471,19 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	data->dev = dev;
 	data->plat_data = of_device_get_match_data(dev);
+
+	/*
+	 * MT6765 LK passes swiotlb=force on the kernel command line. The
+	 * arm-v7s page-table code maps its own tables through this m4u device
+	 * with dma_map_single() and rejects any dma address != phys, while
+	 * forced SWIOTLB bouncing returns exactly such a different address.
+	 * Opt only the m4u provider device out of SWIOTLB, as the vendor GPU
+	 * driver already does for its own device. Consumer devices keep the
+	 * global swiotlb=force setting, and the non-coherent page-table walks
+	 * keep their explicit cache maintenance.
+	 */
+	if (data->plat_data->m4u_plat == M4U_MT6765)
+		dev->dma_io_tlb_mem = NULL;
 
 	/* Protect memory. HW will access here while translation fault.*/
 	protect = devm_kcalloc(dev, 2, MTK_PROTECT_PA_ALIGN, GFP_KERNEL);

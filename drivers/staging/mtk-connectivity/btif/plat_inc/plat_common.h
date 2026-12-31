@@ -204,6 +204,7 @@ struct _MTK_BTIF_IRQ_STR_ {
 	};
 #endif
 	bool reg_flag;
+	bool clock_blocked;
 	irq_handler_t p_irq_handler;
 };
 

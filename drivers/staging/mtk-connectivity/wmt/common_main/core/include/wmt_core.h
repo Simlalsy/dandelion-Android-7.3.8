@@ -313,6 +313,7 @@ typedef enum _ENUM_DRV_STS_ {
 	DRV_STS_POWER_OFF = 0,	/* initial state */
 	DRV_STS_POWER_ON = 1,	/* powered on, only WMT */
 	DRV_STS_FUNC_ON = 2,	/* FUNC ON */
+	DRV_STS_STOPPING,	/* BTIF close failed; retain state until close retry succeeds */
 	DRV_STS_MAX
 } ENUM_DRV_STS, *P_ENUM_DRV_STS;
 

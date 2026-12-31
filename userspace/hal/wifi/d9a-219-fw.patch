@@ -1,0 +1,42 @@
+diff --git a/d9a-219-load.sh b/d9a-219-load.sh
+--- a/d9a-219-load.sh
++++ b/d9a-219-load.sh
+@@ -16,6 +16,28 @@
+ check gps_drv f88cf80f2ee465d46e106f4708df9ecffaa351f701246dffbdb51ee8af6e2b43
+ check wmt_chrdev_wifi 12a3c0a3b3b5ed22e0cfd67be11360bdc782395220793ca607004eaf7a552ebb
+ check wlan_drv_gen4m 7d34475897a44f7cff58ed2ab3f96d4e9c86ede51e13057a07fb0a1c7c43ae5f
++check_fw() {
++    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha256sum "$1")" = "$2  $1" ]
++}
++prepare_wmt_fw() (
++    fw=/vendor/firmware
++    param=/sys/module/firmware_class/parameters/path
++    [ "$(readlink -f "$fw")" = "$fw" ] && cd "$fw" || exit 1
++    check_fw WMT_SOC.cfg 94256d403d733b7937544adfe62d616d79d12f0739521c270dec4404f0d68cc3 || exit 1
++    check_fw soc1_0_patch_mcu_1_1_hdr.bin 156eb3f2a571e750c06bdc285c07ab7b35d63896402d3b446e86bad3c11e6929 || exit 1
++    check_fw soc1_0_ram_mcu_1_1_hdr.bin 1dda50c1b7b19d4dc21723653d6ed303712bce5aa384028fff7b048ef9de5f81 || exit 1
++    check_fw soc1_0_ram_bt_1_1_hdr.bin 24aa79d63440694ea8445c8b8d9e56bc62f6bcedc6e41a024177260843a43ef0 || exit 1
++    check_fw soc1_0_ram_wifi_1_1_hdr.bin baae1a0cb1351b4a8a5f2bb8d458bb8daa756f7e29e0bf511b32be258bf2cef8 || exit 1
++    check_fw WIFI_RAM_CODE_soc1_0_1_1.bin 787ce08c6d17acec9f181aff3b33dc145c33b6a792e6d610fa2234cb0c6d4e93 || exit 1
++    before=$(cat "$param") || exit 1
++    case "$before" in
++        "$fw") exit 0 ;;
++        '') printf '%s' "$fw" > "$param" || exit 1 ;;
++        *) exit 1 ;;
++    esac
++    [ "$(cat "$param")" = "$fw" ]
++)
++
+ failed=0
+ for name in $modules; do
+     id=$name
+@@ -30,6 +52,9 @@
+         echo "D9A219 skip $id missing=$dep"; failed=1; continue
+     fi
+     if [ ! -d "/sys/module/$id" ]; then
++        if [ "$id" = wmt_drv ] && ! prepare_wmt_fw; then
++            echo "D9A219 unverified WMT firmware or conflicting path"; failed=1; continue
++        fi
+         timeout 45 insmod "$base/$name.ko" || { echo "D9A219 load failed $id rc=$?"; failed=1; continue; }
+     fi
+     if [ ! -d "/sys/module/$id" ]; then echo "D9A219 absent $id"; failed=1; continue; fi

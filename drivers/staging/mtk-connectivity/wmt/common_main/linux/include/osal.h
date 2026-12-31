@@ -169,6 +169,7 @@ typedef struct _OSAL_SIGNAL_ {
 	struct completion comp;
 	UINT32 timeoutValue;
 	UINT32 timeoutExtension;	/* max number of timeout caused by thread not able to acquire CPU */
+	atomic_t wait_active;		/* 1 while the op's submitter waits for this completion */
 } OSAL_SIGNAL, *P_OSAL_SIGNAL;
 
 typedef struct _OSAL_EVENT_ {
@@ -199,6 +200,7 @@ typedef struct _OSAL_FIFO_ {
 	/*fifo definition */
 	PVOID pFifoBody;
 	spinlock_t fifoSpinlock;
+	bool owns_buffer;
 	/*fifo operations */
 	INT32 (*FifoInit)(struct _OSAL_FIFO_ *pFifo, PUINT8 buf, UINT32);
 	INT32 (*FifoDeInit)(struct _OSAL_FIFO_ *pFifo);
@@ -416,6 +418,9 @@ VOID osal_buffer_dump_data(const PUINT32 buf, const PUINT8 title, const UINT32 l
 UINT32 osal_op_get_id(P_OSAL_OP pOp);
 MTK_WCN_BOOL osal_op_is_wait_for_signal(P_OSAL_OP pOp);
 VOID osal_op_raise_signal(P_OSAL_OP pOp, INT32 result);
+VOID osal_op_wait_begin(P_OSAL_OP pOp);
+VOID osal_op_wait_abandon(P_OSAL_OP pOp);
+MTK_WCN_BOOL osal_op_try_raise_signal(P_OSAL_OP pOp, INT32 result);
 VOID osal_set_op_result(P_OSAL_OP pOp, INT32 result);
 VOID osal_opq_dump(const char *qName, P_OSAL_OP_Q pOpQ);
 VOID osal_opq_dump_locked(const char *qName, P_OSAL_OP_Q pOpQ);

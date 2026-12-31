@@ -326,7 +326,7 @@
      - 模块：`pvrsrvkm, pvr7_compat, gps_drv, wlan_drv_gen4m, wmt_chrdev_wifi, btmtk_wmt, wmt_drv, mtk_btif_drv, mt6357_auxadc, dandelion_normal_reboot` 全部在内核中；`/dev/stpgps`（`0600 root:root`）已就绪；`PREP_INSMOD gps_drv rc=0`。
      - 网络与蓝牙：Wi-Fi 自动连上 `<SAVED_AP>`，`ping 172.21.1.1` **3/3 0% 丢包**（平均 35.5ms）；蓝牙 `state: ON`、地址 `22:67:65:00:00:43`；电池 `status: 2`（充电中）、`health: 2`、`level: 85%`。
      - 振动/手电：振动 45ms 脉冲实测 **`elapsed=45ms cb=1`**（1ms 误差都没有），手电筒 `TORCH_ON=1` / `TORCH_OFF=0`。该轮闭环现场还装有早期实验性 IR HAL，并记录到 `freq=38000 ... w=68 errno=0` 的 LIRC 写入；但本机物理没有红外发射器，该记录只证明 PWM GPIO 波形与 HAL 写入协议，IR 已从发布分支移除（见 §5.2）。
-     - 相机：框架识别 `Number of camera devices: 1`；连续两次点击“拍照”得到 logcat：
+     - 相机：框架识别 `Number of camera devices: 1`（历史测试快照说明：记录当时单后摄配置，后续前摄 GC5035 已移植并验证双摄）；连续两次点击“拍照”得到 logcat：
        `SHUTTER_JPEG_OK n=1 bytes=234429 valid=true dims=1280x960 savedToDisk=0`
        `SHUTTER_JPEG_OK n=2 bytes=245952 valid=true dims=1280x960 savedToDisk=0`
        CAMSV 计数 `sof: 1947, hw_done: 1947, done: 1940, errors: 0, recover: 0`。

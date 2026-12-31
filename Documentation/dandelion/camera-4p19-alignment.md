@@ -1,5 +1,7 @@
 # 相机 4.19 对齐专项报告（脱敏版）
 
+> **范围说明**：本文主体记录后置主摄 HI1337（13MP）与 CN3927AF 手动对焦的 4.19 对齐过程；前置相机 GC5035 的移植与双摄验证见独立的 [前置相机 GC5035 对齐专项报告](front-camera-gc5035-alignment.md)。
+
 > 平台：Redmi 9A（dandelion，MT6765 / Helio G25）+ Linux `7.3.8-userxd+`（SMP PREEMPT，GPU DDK ABI 不变量保持不变）
 > 用户态：Android 13（Redroid，`vendor` 持久在 `userdata` `mmcblk0p41`）+ OSS `libcamera`（`simple` pipeline + CPU `ipa_soft_simple`）
 > 原则：不重复造轮子（内核驱动基于上游 / phhusson GKI 验证驱动 / 原厂 GPL 协议事实，用户态基于上游 `libcamera` 开源栈与 AOSP 13 Camera2 接口），**不运行任何 MIUI 32 位用户态二进制**，**不使用任何 MIUI `libmtkcam` 闭源库**，**不申请 `RECORD_AUDIO`**，**测试照片不上传、不留存于手机相册**。
@@ -172,7 +174,7 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 
 | 项目 | 状态 | 原因与说明 |
 | --- | --- | --- |
-| 前置摄像头 `GC5035`（5MP） | 未移植 | 4.19 defconfig 确认前置为 GC5035；7.3.8 尚未移植其驱动与对应 MIPI/SENINF 拓扑，当前仅 1 个后置摄像头 |
+| 前置摄像头 `GC5035`（5MP） | 已移植（后续更新） | 本报告初稿撰写时仅含单后摄；后续版本已接入 GC5035 前摄（2-lane `data-lanes=<1 3>`、MCLK 26 MHz、`camsv2` 出流 30 fps、跨重启自动加载），详见 [前置相机 GC5035 对齐专项报告](front-camera-gc5035-alignment.md)（前摄镜像/成片方向待肉眼复核） |
 | 自动对焦 AF 算法（PDAF/对比度 AF） | 未实现（仅手动对焦已通） | `ipa_simple` 无 PDAF 统计输入；当前提供完整的 `AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` 手动对焦，`minFocusDistance=14.2857 D`、`calibration=APPROXIMATE` |
 | 数码变焦 `SCALER_MAX_ZOOM` 与点按测光区域 | CPU 模式下受限 | 上游 `simple` 管线 `canCrop()` 仅在 `mode: gpu` 开放；`maxRegions=[0,0,0]`，点按测光请求会被 HAL 拒绝，`LiveView` 捕获后打印 `FEATURE_UNSUPPORTED` 并安全回退，不崩溃 |
 | 13MP 预览流畅度 | 6–7 fps（CPU 软 ISP） | 硬件出流为满 30 fps，瓶颈在纯 CPU 对 `4200×3120` RAW10 解拜耳与 `PostProcessorYuv` 转换；默认 1280×960 预览满 30 fps |

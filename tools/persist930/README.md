@@ -17,7 +17,7 @@
 | `persist_files/` | 纯文本参考副本（LF）。`persist_device.py` 直接引用这些文件；`persist_files/` 缺失时也可从 `<work-dir>/persist/` 或 `<work-dir>/` 读取你的本地同名副本。 |
 | `test_rollback_logic.py` | 离线 mock 测试：假 `vendor/` 树 + `pre_lists`，验证回滚删除集合能完全还原目录列表、无 IR 条目、旧版 IR 残留会破坏列表一致性。 |
 
-`persist_files/` 包含：`zz930hal.rc`、`zz930hal-prep.sh`（含 torch LED `0:1047 0660` 与背光 `0:1000 0664` 权限块，无 `rmmod`）、`zz930-liveview.rc`、`zz930-liveview-start.sh`（启动时授予 CAMERA、ACCESS_FINE_LOCATION、ACCESS_COARSE_LOCATION，并保留 `appops ... RECORD_AUDIO deny`）、`zz930-gnss.rc`、`zz930-gnss.xml`、`android.hardware.location.gps.xml`、`zz930-light.xml`、`zz930-lights.rc`、`zz930-vibrator.rc`、`zz930-vibrator.xml`、`zz930-reboot-android`、`zz930-reboot-recovery`、WPA supplicant 配置 `wpa_supplicant.rc`、`wpa_supplicant_930hal.conf`、`libwifi-hal-dandelion.xml`、`android.hardware.bluetooth_le.xml`、`android.hardware.wifi.supplicant.xml`。振动 `.rc/.xml` 的权威副本由 HAL 子目录维护，这里是同内容的引用副本以保持自洽。
+`persist_files/` 包含：`zz930hal.rc`、`zz930hal-prep.sh`（含 torch LED `0:1047 0660` 与背光 `0:1000 0664` 权限块，无 `rmmod`）、`zz930-liveview.rc`、`zz930-liveview-start.sh`（启动时授予 CAMERA、ACCESS_FINE_LOCATION、ACCESS_COARSE_LOCATION，保留 `appops ... RECORD_AUDIO deny`，设置 `stay_on_while_plugged_in=0` 与 60s 正常息屏超时；**不强制亮屏、不自动拉起 LiveView 预览**，避免后台空转耗电）、`zz930-gnss.rc`、`zz930-gnss.xml`、`android.hardware.location.gps.xml`、`zz930-light.xml`、`zz930-lights.rc`、`zz930-vibrator.rc`、`zz930-vibrator.xml`、`zz930-reboot-android`、`zz930-reboot-recovery`、WPA supplicant 配置 `wpa_supplicant.rc`、`wpa_supplicant_930hal.conf`、`libwifi-hal-dandelion.xml`、`android.hardware.bluetooth_le.xml`、`android.hardware.wifi.supplicant.xml`。振动 `.rc/.xml` 的权威副本由 HAL 子目录维护，这里是同内容的引用副本以保持自洽。
 
 ## 2. 安全红线（代码中保留的守卫）
 

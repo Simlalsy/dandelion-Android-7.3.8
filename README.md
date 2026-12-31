@@ -183,6 +183,7 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
   - `/dev/wmtWifi` 需设为 `wifi` 组可读写（`1010:1010`, `0660`），否则电源切换超时；
   - `wpa_supplicant.conf` 必须包含 `p2p_disabled=1`，避免 `wlan0` 被登记到 P2P 接口表导致 AIDL `addStaInterface` 返回 `FAILURE_UNKNOWN`。
 - **相机用户态栈**：`userspace/hal/camera/`（完整可复现构建与部署说明见该目录 `README.md`，根因与 4.19 参数对齐细节见 [相机 4.19 对齐专项报告](Documentation/dandelion/camera-4p19-alignment.md)）。基于上游 `libcamera`（`simple` pipeline + CPU `ipa_soft_simple`）固定提交打本地补丁构建，包含：4.19 NVRAM 提取的曝光/增益参数、`BASEGAIN=64` 增益曲线、`f/2.2`/`3.43 mm`/`ISO 100–3200`/超焦距元数据、像元尺寸、`AE_STATE` 收敛判定、CN3927AF 手动对焦全链路（`LensPosition` 控制表注册与退出自动 DAC 归 0）、手电筒/闪光灯接口、JPEG 缓冲平面修复、`soft_ipa_proxy` 启动断言保护、Rogue HIDL gralloc 2.0 `lockYCbCr` 真实平面布局后备和 `/dev/dma_heap/system` 内部缓冲分配。相机 HAL 层绝不保存图像到磁盘。
+- [功耗与充电对齐报告（输入限流/BC1.2 识别、后台空转与常亮治理）](Documentation/dandelion/power-charging-4p19-alignment.md)
 - **LiveView 验证 App**：`userspace/apps/liveview/`（仅申请 `CAMERA`、`VIBRATE` 与定位权限，不申请任何麦克风/录音权限；JPEG 默认仅在内存中校验 `FFD8`/`FFD9` 头尾、解码尺寸与 EXIF 参数，不写相册）。支持 1280×960（30 fps）与 13MP（`4200×3120`）切换、单帧闪光灯拍照、手电筒互斥联动、固定 `content-desc` 便于自动化测试与手动对焦档位。
 
 ---

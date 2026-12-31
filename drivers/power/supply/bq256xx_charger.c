@@ -242,6 +242,9 @@ struct bq256xx_device {
 	struct notifier_block usb_nb;
 	struct work_struct usb_work;
 	unsigned long usb_event;
+	struct delayed_work policy_work;
+	struct mutex policy_lock;
+	int last_policy_iindpm;
 
 	char model_name[I2C_NAME_SIZE];
 
@@ -885,6 +888,55 @@ static int bq256xx_set_input_curr_lim(struct bq256xx_device *bq, int iindpm)
 					BQ256XX_IINDPM_MASK, iindpm_reg_code);
 }
 
+static void bq256xx_policy_work_func(struct work_struct *work)
+{
+	struct bq256xx_device *bq = container_of(to_delayed_work(work),
+						  struct bq256xx_device, policy_work);
+	struct bq256xx_state state;
+	unsigned int target_iindpm = 0;
+	unsigned int delay_ms = 15000;
+	int ret;
+
+	mutex_lock(&bq->policy_lock);
+	ret = bq256xx_get_state(bq, &state);
+	if (ret == 0 && state.online && state.vbus_stat != BQ256XX_VBUS_STAT_USB_OTG) {
+		switch (state.vbus_stat) {
+		case BQ256XX_VBUS_STAT_USB_CDP:
+			target_iindpm = 1500000;
+			break;
+		case BQ256XX_VBUS_STAT_USB_DCP:
+			target_iindpm = 2000000;
+			break;
+		case BQ256XX_VBUS_STAT_USB_SDP:
+		default:
+			target_iindpm = 500000;
+			break;
+		}
+		if (target_iindpm != bq->last_policy_iindpm) {
+			if (!bq->chip_info->bq256xx_set_iindpm(bq, target_iindpm)) {
+				bq->last_policy_iindpm = target_iindpm;
+				dev_info(bq->dev, "charger policy: vbus_stat=0x%x input limit -> %u uA\n",
+					 state.vbus_stat, target_iindpm);
+				if (bq->charger)
+					power_supply_changed(bq->charger);
+			}
+		}
+		delay_ms = 5000;
+	} else {
+		bq->last_policy_iindpm = -1;
+	}
+	mutex_unlock(&bq->policy_lock);
+
+	schedule_delayed_work(&bq->policy_work, msecs_to_jiffies(delay_ms));
+}
+
+static void bq256xx_cancel_policy_work(void *data)
+{
+	struct bq256xx_device *bq = data;
+
+	cancel_delayed_work_sync(&bq->policy_work);
+}
+
 static void bq256xx_charger_reset(void *data)
 {
 	struct bq256xx_device *bq = data;
@@ -1413,7 +1465,7 @@ static const struct bq256xx_chip_info bq256xx_chip_info_tbl[] = {
 		.bq256xx_max_ichg = BQ256XX_ICHG_MAX_uA,
 		.bq256xx_max_vbatreg = BQ2560X_VBATREG_MAX_uV,
 
-		.has_usb_detect = false,
+		.has_usb_detect = true,
 	},
 
 	[BQ25601D] = {
@@ -1735,6 +1787,12 @@ static int bq256xx_probe(struct i2c_client *client)
 	}
 
 	INIT_WORK(&bq->usb_work, bq256xx_usb_work);
+	INIT_DELAYED_WORK(&bq->policy_work, bq256xx_policy_work_func);
+	mutex_init(&bq->policy_lock);
+	bq->last_policy_iindpm = -1;
+	ret = devm_add_action_or_reset(dev, bq256xx_cancel_policy_work, bq);
+	if (ret)
+		return ret;
 	bq->usb_nb.notifier_call = bq256xx_usb_notifier;
 
 	/* OTG reporting */
@@ -1774,7 +1832,9 @@ static int bq256xx_probe(struct i2c_client *client)
 		return ret;
 	}
 
-	return ret;
+	schedule_delayed_work(&bq->policy_work, msecs_to_jiffies(2000));
+
+	return 0;
 }
 
 static const struct i2c_device_id bq256xx_i2c_ids[] = {

@@ -1,0 +1,181 @@
+# 相机 4.19 对齐专项报告（脱敏版）
+
+> 平台：Redmi 9A（dandelion，MT6765 / Helio G25）+ Linux `7.3.8-userxd+`（SMP PREEMPT，GPU DDK ABI 不变量保持不变）
+> 用户态：Android 13（Redroid，`vendor` 持久在 `userdata` `mmcblk0p41`）+ OSS `libcamera`（`simple` pipeline + CPU `ipa_soft_simple`）
+> 原则：不重复造轮子（内核驱动基于上游 / phhusson GKI 验证驱动 / 原厂 GPL 协议事实，用户态基于上游 `libcamera` 开源栈与 AOSP 13 Camera2 接口），**不运行任何 MIUI 32 位用户态二进制**，**不使用任何 MIUI `libmtkcam` 闭源库**，**不申请 `RECORD_AUDIO`**，**测试照片不上传、不留存于手机相册**。
+
+## 1. 硬件拓扑与已证实的物理事实
+
+| 部件 | 4.19 原厂事实（离线反汇编 / 原厂 GPL 源码 / Unicorn 常数读取） | 7.3.8 实现状态 |
+| --- | --- | --- |
+| 后置主摄 | SK Hynix HI1337，13MP 全像素阵列 `4208×3120`，I2C2（`0x11009000`）地址 `0x20`，MCLK 24 MHz，4-lane MIPI，Bayer GRBG，黑电平与增益基准 `BASEGAIN=64`（`reg_gain = gain/4 - 16` 写 `0x0213`） | `drivers/media/i2c/hi1337.c` 内建（`CONFIG_VIDEO_HI1337=y`），`get_selection` 支持 `CROP` / `CROP_BOUNDS` / `CROP_DEFAULT` / `NATIVE_SIZE` |
+| 物理 CSI 路由 | `getMipiSensorPort(0)=1` → `csi1` 模拟 PHY `0x11c12000` → `seninf3`（`0x1a042000`，`port@1`） | DTS `mipi-csi1@11c12000` + `seninf port@1` endpoint（`port@0` 无 endpoint），`IMGO` DMA 满速零错误 |
+| 对焦马达 VCM | `CN3927AF`（ChipNext），I2C2 7-bit 地址 `0x0c`，供电 `vcamio` 1.8V（phandle `0x202`）+ `vldo28` 2.8V（phandle `0x203`），最近对焦 7 cm（`MIN_FOCUS_DISTANCE = 14.2857 D`），焦距 `3.43 mm`、光圈 `f/2.2` | 复用并加固 `cn3927af.c`（见第 3 节），DTS `compatible="mediatek,cn3927af"` 并挂 `lens-focus = <0x400>` |
+| 闪光灯 / 手电筒 | `sy7803:torch`（GPIO150）与闪光灯节点 | CameraService `setTorchMode` 与 `FLASH_MODE_SINGLE` 拍照闪光均真机生效 |
+| 节点权限 | — | `zz930hal-prep.sh` 在 `post-fs-data` 设 `sy7803:torch/brightness` 为 `0:1047` `0660`，背光节点为 `0:1000` `0664`，所有 `/dev/v4l-subdev*` 为 `0:1047` `0660` |
+
+## 2. 方向角定标与预览变换矩阵（用户多轮肉眼 + 截图联合定标）
+
+1. **物理方向角是 `0°`，不是 `90°`**：首轮按 V4L2 `270` 推得的 `90°` 经用户实机指出方向错误，多轮旋转校准后确认原始 Bayer 缓冲在竖屏下不旋转即正立（`hi1337.c` `V4L2_CID_CAMERA_ROTATION = 0`）。Android `SENSOR_ORIENTATION` 与 EXIF `Orientation` 实测为 `0` / EXIF `tag=1`（`JPEG_ORIENTATION=0`），`camera_hal.yaml` 同步配置 `rotation: 0` 避免 `orientation does not match` 警告。
+2. **`TextureView.setTransform` 矩阵语义（读 AOSP 13 `DeferredLayerUpdater.cpp` / `LayerDrawable.cpp` 源码确认）**：系统先把 Surface 纹理拉伸铺满 `View` 盒 `[0, viewW] × [0, viewH]`，再左乘 `mTransform`。因此 `setPolyToPoly` 的 `src` 必须传 **View 盒四角**（而非缓冲尺寸四角），`dst` 为缓冲四角按 `rotDeg = (sensorOrientation - displayRotationDeg + 360) % 360`（背摄）旋转并等比缩放居中后的屏幕坐标。修正后 `1280×960` 缓冲在竖屏 `TextureView` 中画面正立、比例正确、黑边居中对称。
+
+## 3. CN3927AF VCM 手动对焦全链路（端到端真机验证）
+
+### 3.1 内核驱动（`drivers/media/i2c/cn3927af.c`）
+
+基于 phhusson `gki_world` 同机型真机验证的 CN3927AF 协议实现，并结合主线审查加固：
+
+- **电源与 EDLC**：两路 `regulator_bulk` 按 `vcamio` 后 `vldo28` 顺序开启，延时 5 ms 后发送 6 个 EDLC 字（`0x8000, 0x0000, 0xeca3, 0xa114, 0xf2f0, 0xdc51`），**每字间隔 1–2 ms**（漏掉间隔会导致 EDLC 模式进不去）；显式电源状态机，不用 `pm_runtime` 自动空闲断电，子设备 `open` 上电、最后一个 `close` 归 DAC 0 后延时 5 ms 断电，消除 `power_state` 抖动。
+- **DAC 写入**：寄存器无关 10-bit DAC 写 `{ pos >> 4, (pos & 0xf) << 4 }`，每次写后 **`usleep_range(20000, 21000)`（20 ms 建立延时）**，保证镜片机械行程到位。
+- **V4L2 子设备与安全**：`i2c_set_clientdata(client, priv)`（注意 `v4l2-i2c` 框架默认把 clientdata 设为 `v4l2_subdev *`，pm/suspend 路径若强转为 `cn3927af_device *` 会写坏结构体，本驱动已统一为私有结构体指针）；导出 `MEDIA_ENT_F_LENS` 实体与 `V4L2_CID_FOCUS_ABSOLUTE`（0..1023），并提供 `position` / `position_raw` / `power_state` sysfs 供 bring-up 与测试核对。
+
+### 3.2 libcamera `LensPosition` 控制链路的两个关键坑
+
+1. **子设备节点权限**：内核新增第 4 个 V4L2 子设备节点 `/dev/v4l-subdev3` 默认权限为 `root:root 0600`，而 `dandelion-camera.rc` 只赋到 `v4l-subdev2`，导致 `cameraserver` 用户下的 libcamera `CameraLens` 打不开 VCM，表现为 **整台相机 `Number of camera devices: 0`**。已通过 `.rc` 与 `zz930hal-prep.sh`（`0:1047 0660`）持久解决，重启后自动生效。
+2. **`ControlList::set` 只写预分配槽位（`src/libcamera/controls.cpp`）**：`ControlList::set(unsigned int id, const ControlValue &value)` 内部为 `ControlValue *val = find(id); if (!val) return; *val = value;`——如果 `LensPosition` 不在相机 `controlInfo_` 表中，`controls.set(controls::LensPosition, ...)` **被静默丢弃**，现象是 App 收到了 `LENS_FOCUS_DISTANCE` 且日志打印 `FOCUS_APPLIED`，但芯片 DAC 一直为 0。
+   - 修复：`simple.cpp` 在 `sensor_->focusLens()` 存在时向 `Camera` 控制表注册 `controls::LensPosition`（`0..14.2857` D，默认 `0`）；请求处理中按 `diop / 14.2857 * 1023` 计算 DAC，并用 `lastFocusDac_` 去重只在 DAC 变化时下发（避免驱动 20 ms 建立延时拖慢 30 fps 预览）；在 `stopDevice()` 自动归位 `DAC 0`（线圈断电省电）。
+3. **Android Camera2 API 规范事实**：查阅 AOSP 33 SDK `android.jar` 确认 **`CONTROL_AF_MODE_MANUAL` 常量并不存在**（标准 `AF_MODE` 只有 `OFF=0, AUTO=1, MACRO=2, CONTINUOUS_VIDEO=3, CONTINUOUS_PICTURE=4, EDOF=5`）。因此手动对焦标准用法是 **`CONTROL_AF_MODE = OFF` + `LENS_FOCUS_DISTANCE`**，HAL 的 `afAvailableModes` 诚实保持 `[OFF]`，不虚报不支持的 `AUTO` 或 `EDOF`。
+
+### 3.3 真机实测数据
+
+- 芯片 I2C 实时回读 DAC 与原始寄存器：
+  - DAC `100` → 原始 `0x0640`；`200` → `0x0c80`；`400` → `0x1900`；`600` → `0x2580`；`800` → `0x3200`；`1023` → `0x3ff0`；`0` → `0x0000`（100% 精确一致）。
+- `LiveView`「对焦」按钮档位循环（`AF_MODE_OFF` + `LENS_FOCUS_DISTANCE`）：
+  - `∞`（`0 D`）→ DAC **`0`**；`7.14 D`（约 14 cm）→ DAC **`511`**（`0x1ff0`）；`12.14 D` → DAC **`870`**（`0x3660`）；重复切换精度 100%，全程预览帧率不掉。
+  - 桌面约 35 cm 距离实测焦点评测（特征区拉普拉斯方差散景指标）峰值出现在 DAC ≈ `200`，线性折算约 `2.8 D`（约 36 cm），与手机摆放距离吻合，证明光学对焦物理有效。
+- 关闭 App / 退出预览后 DAC 自动回到 **`0`**；跨多次 `zz930-reboot-android` 重启后依旧工作。
+
+## 4. CAMSV `IMGO_XSIZE` 字节单位根因与 13MP 接缝破解
+
+### 4.1 双模式移植
+
+将 4.19 原厂寄存器表逐对核对后，在 `hi1337.c` 提供两个默认模式（其余 5 套模式用宏门控默认关闭）：
+
+| 模式 | 输出尺寸 | `link_freq` | `pixel_rate` | HTS × VTS | MIPI lane 速率 | 帧率 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 默认预览 `preview_2104x1560_30fps` | `2104×1560` | 360 MHz | 288 MHz | `2880 × 3322` | 720 Mbps/lane | 30.10 fps |
+| 全像素 `capture_4208x3120_30fps` | `4208×3120` | 720 MHz | 576 MHz | `5760 × 3333` | 1440 Mbps/lane | 30.00 fps |
+
+- 两组寄存器表（各 87 对）与 4.19 `hynix_hi1337_i_Sensor.c` **逐对 100% 一致**；曝光上限与 `VTS - 7` 同步（与 4.19 `margin=7` 一致）。
+- `LINK_FREQ` 采用 `v4l2_ctrl_new_int_menu`（菜单 `{240000000, 360000000, 720000000}`），因为 `seninf` 调用 `v4l2_get_link_freq` 读菜单项真实 Hz 值而非索引。
+- 预览模式 `V4L2_SEL_TGT_CROP` 保守返回 `2104×1560`（保持 AGC `binning_` 为 1 与基线完全一致），`CROP_BOUNDS`/`CROP_DEFAULT`/`NATIVE_SIZE` 返回 `4208×3120`（供 `PIXEL_ARRAY_SIZE=[4208,3120]` 和 `ACTIVE_ARRAY_SIZE` 使用）。
+- libcamera `simple` + CPU 软解拜耳按 `(W - 8) & ~3` 决定最大输出宽，故 HAL 全像素输出尺寸为 **`4200×3120`**。
+
+### 4.2 接缝现象与逐层排除
+
+首次上机 13MP 时观察到：
+1. 13MP 原 JPEG 左约 80% 是完整清晰的真实画面，但在精确像素列 `x = 3362` 处出现**绝对垂直、零斜率的硬接缝**，右侧 `838` 列是一段亮粉色其他画面残片；`1280×960` JPEG 最右侧也有 `9` 列（`x = 1271..1279`）噪声细边。
+2. 硬件与内核排除：`SENINF` 与 `CAMSV` 调试寄存器实时读回显示 `TG_FRMSIZE_ST` / `IMGO` 宽高正确（`4208×3120`），`CSI2_INT_STATUS_EXT=0`，`CAMSV errors=0 recover=0`；M4U/IOMMU 映射完整（白名单端口 `0x6c`），排除总线断流与地址翻译错误。
+3. HAL 缓冲排除：在 `debayer_cpu.cpp` 与 `post_processor_jpeg.cpp` 临时插桩确认 JPEG 编码器读取的 `srcBuffer` 与 `DebayerCpu` 写入的是**同一个 `FrameBuffer`、同一 `seq`、同一 fd**，输出跨度与 `window_` 完全正常；进一步统计多帧亮度带分布发现 **`maxJumpX` 随 4 个 V4L2 输入缓冲 fd 严格周期重复**——证明接缝右边不是编码错位，而是**根本没有被本帧 DMA 写入的输入缓冲残留旧数据**。
+4. **算术反推锁定单位**：`x=3362` 接缝对应原始行内恰好 **`width`（4208）字节** 处；`1280` 右 9 列对应原始行内恰好 **`2104` 字节** 处。也就是说 CAMSV DMA **每行只搬了 `width` 字节**，而 RAW10 一行 `width` 个像素需要 `width × 10 / 8` 字节（约为 `1.25 × width` 字节），导致每行只收到左边 80% 像素！
+5. **内核源码铁证**：`IMGO_XSIZE`（`0x230`）就是 **每行 DMA 字节数减 1**（上游 `mtk_camsv_hw.c` 与本文件原始代码均为 `bpl - 1U`），与 `IMGO_STRIDE` 的字节步长配套。早年 `XSIZE=bpl-1` 看似失败的真正原因是当时 `bpl` 只按 2 字节对齐（`2630` 字节行距触发总线错误），后来 **`bpl` 4 字节对齐（`ALIGN(..., 4)`）与 `XSIZE=w-1` 被同时修改**，真正修好出流的是 `bpl` 4 对齐，而 `XSIZE=w-1` 悄悄埋下了“只写 80% 字节”的缺陷。
+
+### 4.3 修复与验证结果
+
+- `mtk_camsv_mt6765.c` 恢复 `l_xsize = bpl - 1U`（13MP `bpl=5260`、`IMGO_STRIDE=0x0103148c`），`mtk_camsv_video.c` 保持 `bpl = ALIGN(..., 4)`（2104→2632，4208→5260，满足 4 字节对齐检查同时匹配总线对齐）。
+- 刷入持久 `boot`（SHA-256 `06b9880d...`）后实测：
+  - 内核 `camsv` 事件 `sof → done` 间隔 **31.2 ms**（13MP 硬件出流满 30 fps，`done` 仅 0.3 ms，零错误）。
+  - 拉回两张原 JPEG 到 PC 做逐列像素统计（经 SHA-256 核对传输无误后清理手机文件）：
+    - `1280×960`（300,508 B）：左/右半幅水平梯度比 **`0.924`**，最右 8 列差分 **`3.11`**（内部 `3.24`），最强列跳变比例 `< 0.002`；
+    - `4200×3120`（4,433,790 B）：左/右半幅水平梯度比 **`0.964`**，最右 8 列差分 **`5.15`**（内部 `5.36`），全图 **0 列** 存在强跳变边界；人工看图确认天花板线到右侧房间背景与蓝光设备全宽连续，接缝彻底消失。
+
+## 5. 13MP 预览横向条纹与绿底根因（gralloc HIDL 2.0 布局后备）
+
+JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，而 1280 预览正常。根因链如下：
+
+1. 本机 `ro.hardware.gralloc = rogue`（`gralloc.rogue.so`，PowerVR HIDL gralloc 2.0，服务 `vendor.gralloc-2-0`），不支持 gralloc 4.0 的 `getPlaneLayouts()`，`CameraBuffer::Private::queryLayout()` 因此直接返回 false。
+2. 原代码在 `queryLayout()` 失败后退回“平面紧凑、行距等于像素宽”的兜底假设；而 `matchesLayout()` 又用同一个构造函数去探测布局，变成“拿兜底值和兜底值比较”，永远判一致，于是预览 `0x22`（`IMPLEMENTATION_DEFINED`）流保持 `Type::Direct` 由 `DebayerCpu` 直写紧凑 NV12。
+3. 新增 **`lockYCbCr` 后备查询**（`GraphicBufferMapper::lockYCbCr` 走 gralloc 2.0 原生接口）后，实测拿到 gralloc 的真实布局：
+
+```text
+4200x3120:
+  yStride = 4224   (64 字节对齐后的行距，不是紧凑的 4200！)
+  cStep   = 1      (平面 YUV：U 和 V 各自独立平面，chroma_step = 1，不是双平面 NV12)
+  cStride = 2112   (= 4224 / 2)
+  yOff    = 0，平面偏移按 gralloc 返回的真实 cb/cr 指针差计算
+```
+
+- 这完美解释了之前的现象：4200 用紧凑 `4200` 写进真实 `4224` 行距时**每行偏移 24 字节（12 像素）**形成横向错位拖影，UV 写到错误位置使部分 UV 区域保持 `0`（`U=V=0` 在 YUV→RGB 中对应亮绿色带）。
+- 修复后布局不一致自动触发上游 `Type::Internal` 路径，经 `PostProcessorYuv`（`libyuv` 缩放与 `SplitUVPlane` 写入三平面）按目标真实 `stride` 和 Cb/Cr 顺序输出；同时将内部缓冲分配器从会耗尽的小 `reserved` CMA 堆改为 `/dev/dma_heap/system`。
+- 真机结果：1280 预览稳定 **30 fps**、13MP 预览稳定 **6–7 fps**（预览与 13MP 拍照 JPEG 视角 100% 一致），条纹与绿带完全消失，同时开着 13MP 预览拍 13MP JPEG 也正常成功。
+
+## 6. 4.19 3A 参数与光学元数据对齐
+
+离线审计官方包 vendor 分区中 `hynix_hi1337_i_tuning.so` 的 `getAENVRAM` / `getAWBNVRAM`（PC/WSL 离线 capstone 反汇编，绝不在手机运行 MIUI 二进制）确认：
+
+| 参数 | 4.19 原厂来源与数值 | libcamera 落地位置与值 |
+| --- | --- | --- |
+| 最大模拟增益 | `AE_NVRAM_T[0x04] = 16384`（Q10 = `16.0×`） | `hi1337.yaml` `againMax: 16.0` + `CameraSensorHelperHi1337` 范围 `[1, 16]` |
+| 增益步长 | 步长码值 `4`（`4/64 = 1/16×`） | `hi1337.yaml` `againStep: 0.0625`；`gainCode(g) = clamp(round(g*16)*4, 64, 1024)` |
+| 曝光目标亮度 | `AE_NVRAM_T[0x2b8] = 50`（`50/255`） | `hi1337.yaml` `target: 0.19607843` |
+| 过曝/高光阈值 | `AE_NVRAM_T[0xa4] = 240`（`240/255`） | `hi1337.yaml` `highlightLevel: 0.94117647` |
+| 黑电平 | 原厂 OBC 表未解码 | 采用真机直方图实测 `12/255` → `blackLevel: 3072`（16 位刻度 `12 << 8`），固定后 AE/AWB 更稳 |
+| 曝光 margin / 最小快门 | `margin = 7`、`min_shutter = 7` | 驱动 `VBLANK` 动态范围对应 `VTS - 7`；低光下 `ipa_simple` 正常扩 `VBLANK` 帧周期而驱动不抛 `-ERANGE` |
+| 焦距 / 光圈 / 超焦距 | `3.43 mm` / `f/2.2` / `0.3333 D`（Unicorn 离线运行 `libcam.halsensor.so` 元数据构造器读取 tag 常量） | `camera_hal.yaml`（`focal_length: 3.43`、`aperture: 2.2`）+ `camera_capabilities.cpp`（`hyperfocalDistance = 0.3333f`）；EXIF `fnum=2.2000 focal=3.4300` |
+| 感光度范围 | `ISO [100, 3200]` | `camera_capabilities.cpp` `sensitivityRange {100, 3200}` |
+| 像元尺寸 / 物理像面 | 像元间距约 `1.004 µm`、`PHYSICAL_SIZE [4.224, 3.136] mm`、`PIXEL_ARRAY_SIZE (4208, 3120)` | `camera_sensor_properties.cpp` `.unitCellSize = {1004, 1005}` + 驱动 `CROP_BOUNDS` |
+| `AE_STATE` | 4.19 有真实收敛状态机 | `ipa_simple` AGC 跟踪相邻帧曝光/增益变化（连续 6 帧 ≤1% 判收敛）→ `controls::AeState` → `camera_device.cpp` 映射 `ANDROID_CONTROL_AE_STATE`；实测冷启动前几帧 `1 (SEARCHING)`，稳定后 `2 (CONVERGED)` |
+
+说明：AWB 相关色温档位与 AWB CCM/LSC 由于原厂 tuple 到色温的映射未完全确认，保守未写入自定义 `locus`/`Ccm`，沿用 libcamera 自动白平衡；CPU 软 ISP 模式下 `Ccm` 和 AWB 增益通过 `debayer_cpu` 的 `combinedMatrix` 生效，`blackLevel` 生效，而 `dpc*`/`stillSharpen*` 仅被 GPU/EGL 后端消费（GPU 模式在 Redroid 容器中预览仅约 5–6 fps 且右侧有条带，因此默认固定 `mode: cpu`）。
+
+## 7. 已验证部署产物指纹（真机持久在跑）
+
+以下哈希均取自**完成一次 `zz930-reboot-android` 正常重启回 Android 之后**的真机实测：
+
+| 对象 | SHA-256 / 说明 |
+| --- | --- |
+| `boot` 分区（`/dev/block/mmcblk0p33`） | `06b9880d32ce60cc3182746599341f225bdd940236a4f20b76e071f07c4bf43c`（内嵌 FDT SHA-256 `80c2cb925b81c53a2965b8a27936fe9080f5d2eb812cb10e35a927241a38c42c`，size 49,819 B；内核 Image SHA-256 `539a40c6bb1254a190e5ef9fce56c40441ba96b40f999c0902317c48bf254c53`） |
+| `recovery` 分区（`/dev/block/mmcblk0p2`） | `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551`（从未写入） |
+| 内核 `.config` | `df39f0f7bc367ae31308158fd816186f034adb86b6d220de8dc0bb06ed2b1228`（与仓库 `configs/dandelion-7.3.8.config` 逐字节一致） |
+| `/vendor/lib64/libcamera-base.so` | `5d1d3aeabf45bc8fa8a17363a33253839e896800dafeddd511178a7fb9a57eaf` |
+| `/vendor/lib64/libcamera.so` | `2969d05f8a0d0b4acbf957f0e4c4eb4a1df37e1ce8bccf13d8e48ebfcca88cfb` |
+| `/vendor/lib64/libcamera/ipa/ipa_soft_simple.so` | `9848b3d258e284744e613ce0b4c9b938018af5af7a543f0924ca074fda8055e3` |
+| `/vendor/lib64/hw/camera.redroid.so`（构建名 `camera.libcamera.so`） | `0f8741831190cf6464d1a8164a170237fb3f708651c931a4dfdc591840d7640e` |
+| `dandelion-libcamera.patch`（37,694 B，17 个文件） | `bcc16a562dced9a5fbb0c829644abdfba189f176449b2947a52bdacb1e50efcb`（纯上游 `8cc8d955` 一键打补丁复现完整源码树） |
+| `dandelion-camera.rc` | `def6e4a0de227a1ede643f09dcf6d635b8e31ea6971c992449e4f390add4c824` |
+| `zz930hal-prep.sh` | `affcb107c3feb4d3b800abd108ad666bd93755454386ad6963e20660f1a31bb6` |
+| `hi1337.yaml` / `configuration.yaml` / `camera_hal.yaml` | `afcb3eb90c4590f46242d272a039aa349590b1a96befcbb19da3fce11b814a20` / `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` / `39e590d94fd359c3f4277babe393577d12bbf248c41866eecb3f6539a270b927` |
+
+## 8. 真机重启持久化验证流程记录
+
+1. 重启前套件：1280×960 预览 30 fps；点击对焦按钮三次芯片 DAC 依次为 `0 → 511 → 870`；1280 JPEG `296,065 B` `valid=true`；切换至 13MP（`4200×3120`）预览正常并拍出 13MP JPEG `4,433,978 B` `valid=true`；切回 1280×960 恢复 30 fps；关闭 App 后 VCM DAC 归 `0`；`libcamera` 0 条 Error 日志；EXIF 均为 `tag=1 fnum=2.2000 focal=3.4300`。
+2. 执行 `/vendor/bin/zz930-reboot-android`（Android 子 PID 命名空间内普通 `reboot()` 会被内核 `reboot_pid_ns` 拦截，必须通过本分支 `dandelion_normal_reboot` 模块直接调用 `kernel_restart(NULL)`），**97.3 秒**正常回到 Android。
+3. 重启后核验：分区与 4 个 `.so` SHA-256 全部与上表一致；相机 provider `running`；GNSS `running`；Wi-Fi 开机自动重连至已保存网络且 `state=COMPLETED` 取得 IP；蓝牙 `enabled: true / state: ON`；`/dev/v4l-subdev0..3` 全部 `root:cameraserver 0660`。
+4. 重启后再次完整执行同一套 1280 → 对焦三档 → 拍照 → 13MP 预览与拍照 → 切回 1280 → 关闭 App DAC 归 `0` 流程：所有断言 100% 通过，`dumpsys media.camera` 显示 `Orientation: 0`、`Facing: Back`、`Has a flash unit: true`；最新 tombstone 时间戳停留在当天早间旧记录（全程**零新增崩溃**）。
+
+
+
+#### 补丁第 10 项（后处理线程生命周期修复）仓库原版脚本 Clean 构建真机验证记录（2026-12-31）
+
+被测 4 个库直接由本仓库 `userspace/hal/camera/setup_workdir.sh`（应用 `dandelion-libcamera.patch` SHA `bcc16a562dced9a5fbb0c829644abdfba189f176449b2947a52bdacb1e50efcb`）在全新目录全量构建，SHA-256 与上表第 7 节 4 个库完全一致：
+
+1. **重启前常规套件**：1280×960 预览 `live_fps_30` → 连点 3 次对焦后芯片 DAC 读回 `870` → 1280 JPEG `294,108 B`（`valid=true`，0.24 s 返回）→ 13MP 会话 1.56 s 配置完成 → 13MP JPEG `4,508,816 B`（`valid=true`、`4200×3120`，1.52 s 返回）→ EXIF `tag=1 fnum=2.2000 focal=3.4300` → 切回 1280×960 仅 1.91 s → 关闭 App 后 VCM DAC 归 `0`。
+2. **定向故意中途打断压测（直击原死锁根因）**：连续 5 轮在 13MP 打印 `SHUTTER_CAPTURE_START` 后仅等待 **0.7 s**（JPEG 尚在编码途中）交替执行：第 1/3/5 轮立刻点切分辨率（`switch_mid_jpeg`），第 2/4 轮直接 `am force-stop` 再重开（`force_stop_mid_jpeg`）。**5 轮全部通过**：每轮相机在超时上限内恢复 `PREVIEW_SESSION_OK`、provider 保持 `running`、VCM DAC 归 `0`、**0 新增 tombstone**（最新 tombstone 全程保持 `2026-12-31 10:16 tombstone_39`）。
+3. **重启持久化**：`/vendor/bin/zz930-reboot-android` 正常热重启 **98.9 s** 回到 Android；`boot`（`06b9880d...`）、`recovery`（`4d39e59f...`）、4 个 `.so` 与全部 5 个配置文件的 SHA-256 与第 7 节表格逐项一致；`/dev/v4l-subdev0..3` 自动为 `root:cameraserver 0660`；相机与 GNSS 服务均为 `running`。
+4. **重启后常规套件**：再次 100% 通过（1280 预览 30 fps、DAC `870`、1280 JPEG `294,498 B`、13MP JPEG `4,371,187 B`、`EXIF tag=1`、切回 1280 1.90 s、关 App DAC 归 `0`）。注：重启后系统后台初始化抢 CPU 时本次 13MP JPEG 编码耗时升至 22.67 s（空闲时约 1.52 s），事件驱动等待正常完成且无报错——说明调用方必须等待快门完成而非盲目短定时器抢切。全程 `libcamera` Error 级日志数为 **0**，未新增任何 tombstone。
+
+### 后处理线程生命周期补丁的主机并发模型验证（证据级别：电脑主机 ASan/TSan 模拟，非真机测试）
+
+在真机充电暂停期间，按上游 `camera_stream.cpp` 中 `PostProcessorWorker`/`run()`/`~PostProcessorWorker()` 与 `CameraDevice::stop()`、`~CameraStream()` 的锁与析构结构搭建 C++ 并发模型（JPEG 编码中途随机睡眠 0.2–1.5 ms 后执行 `stop()` 拆会话），在 WSL `g++ 13.3` 下对比旧顺序与 `stopWorker()` 修复顺序：
+
+| 模型与检测器 | 压测轮数 | 结果 |
+| --- | --- | --- |
+| 旧顺序（先释放 `descriptors_`/缓冲、后停 `worker_`），AddressSanitizer | 200（第 1 轮即触发） | 失败 `exit=1`：`AddressSanitizer: heap-use-after-free`（worker 线程在 `process()` 中访问已被主线程释放的 `StreamBuffer`/`RequestDescriptor` 堆内存） |
+| 旧顺序（无插桩 `-O2 -pthread` 原生编译） | 300 | 段错误退出 `exit=139`（`SIGSEGV`） |
+| 修复顺序（先 `stopWorker()` join 全部 worker 再释放），AddressSanitizer + LeakSanitizer | **20,000** | **全部通过 `exit=0`**（0 use-after-free、0 内存泄漏） |
+| 修复顺序（`-fno-pie -no-pie -fsanitize=thread`，`setarch -R`） | **5,000** | **全部通过 `exit=0`**（0 数据竞争、0 死锁） |
+| 修复顺序（无插桩 `-O2 -pthread` 原生编译） | **20,000** | **全部通过 `exit=0`** |
+
+模型源码与日志保存在本地 `camera-align/orientation-work/worker_uaf_model.cpp` 与 `fixed_asan3.log`、`fixed_tsan4.log`。该结果证明代码结构与释放顺序层面的因果与修复有效性，最终功能与长稳仍以真机重启前后测试为准。
+
+## 9. 尚未对齐或已知限制（明确列出，不夸大）
+
+| 项目 | 状态 | 原因与说明 |
+| --- | --- | --- |
+| 前置摄像头 `GC5035`（5MP） | 未移植 | 4.19 defconfig 确认前置为 GC5035；7.3.8 尚未移植其驱动与对应 MIPI/SENINF 拓扑，当前仅 1 个后置摄像头 |
+| 自动对焦 AF 算法（PDAF/对比度 AF） | 未实现（仅手动对焦已通） | `ipa_simple` 无 PDAF 统计输入；当前提供完整的 `AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` 手动对焦，`minFocusDistance=14.2857 D`、`calibration=APPROXIMATE` |
+| 数码变焦 `SCALER_MAX_ZOOM` 与点按测光区域 | CPU 模式下受限 | 上游 `simple` 管线 `canCrop()` 仅在 `mode: gpu` 开放；`maxRegions=[0,0,0]`，点按测光请求会被 HAL 拒绝，`LiveView` 捕获后打印 `FEATURE_UNSUPPORTED` 并安全回退，不崩溃 |
+| 13MP 预览流畅度 | 6–7 fps（CPU 软 ISP） | 硬件出流为满 30 fps，瓶颈在纯 CPU 对 `4200×3120` RAW10 解拜耳与 `PostProcessorYuv` 转换；默认 1280×960 预览满 30 fps |
+| 陀螺仪/加速度计辅助 EIS/OIS 或传感器驱动 | 未接入 | 4.19 传感器挂在 SCP 协处理器私有总线 + Nanohub，7.3.8 内核未移植 SCP IPI/Nanohub 栈 |
+| 曝光锁定 / 手动 ISO / 手动快门 | 未开放 | `aeLockAvailable=false`、`aeAvailableModes=[ON]`（当前仅自动曝光模式）；AWB 自定义色温 locus 保守未写 |
+| 音频相关 | 不在范围 | 相机栈与 LiveView 均不声明、不请求 `RECORD_AUDIO`，不使用麦克风；原生 AOSP `Camera2` App 强制要求录音权限，故不作为验证入口（推荐用 `LiveView` 或去除录音门控的开源验证 App） |

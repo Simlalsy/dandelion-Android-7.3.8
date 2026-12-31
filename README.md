@@ -40,8 +40,10 @@
 | Wi-Fi | ✅ | 7.3.8 内核 gen4m/WMT 模块 + 开源 `libwifi-hal-dandelion` + AOSP 13 AIDL `wpa_supplicant`；支持扫描、开放网络自动连接、`LocationManager`/设置页正常显示；`/dev/wmtWifi` 单字节射频开关，不重复装卸模块 |
 | 蓝牙 | ✅ | 7.3.8 内核双模协议栈（`BT_LE`/`BT_RFCOMM`/`BT_BNEP`）+ AOSP HIDL `btlinux` 加固版 HAL（mgmt 地址写入、4 线程 Binder 池与 fd 互斥保护）；设置页开关循环零崩溃，真机经典蓝牙扫描可用 |
 | 振动马达 | ✅ | `regulator-haptic` 的 Linux `input_ff` (`FF_RUMBLE`) 接口 + AOSP Vibrator AIDL v2 HAL（`VibratorFf`），开关周期准确，回调正常 |
-| 主摄与手电筒 | ✅ | `hi1337` 传感器（I2C 0x20）经物理 `csi1` (`11c12000`) → `seninf3` (`port@1`) 接入 `camsv`，修复 `IMGO_XSIZE` 像素宽度单位后持续输出 **30 fps**、零 DMA/IOMMU 错误；接入 OSS `libcamera`（`simple` pipeline + `ipa_soft_simple` CPU 软 ISP），支持 JPEG 拍照与 CameraService `setTorchMode` 手电筒互斥联动 |
-| 相机传感器本身限制 | ⚠️ | CPU 软 ISP 3A（自动曝光/白平衡）为轻量软件实现，复杂光照下色彩/白平衡调校仍为基础水平；2096×1560 满分辨率 CPU 解拜耳预览约 24 fps（1280×960 预览为满 30 fps） |
+| 主摄与手电筒 | ✅ | `hi1337` 传感器（I2C `0x20`）经物理 `csi1` (`11c12000`) → `seninf3` (`port@1`) 接入 `camsv`；CAMSV DMA 行宽 `IMGO_XSIZE = bpl - 1`（字节单位）与 `bpl` 4 字节对齐修复后，1280×960 预览满 **30 fps** 零 DMA/IOMMU 错误；OSS `libcamera`（`simple` + CPU `ipa_soft_simple`）经 HIDL Camera Provider 2.4 接入 Camera2，方向角 `0°`（EXIF `Orientation=1`），支持 JPEG、`setTorchMode` 手电筒与单帧拍照闪光灯、`AE_STATE` 收敛上报 |
+| 手动对焦（VCM） | ✅ | ChipNext **CN3927AF** 对焦马达（I2C2 `0x0c`，`vcamio` 1.8V + `vldo28` 2.8V 两路供电、EDLC 初始化、写 DAC 后 20ms 建立延时）已内建为 V4L2 `MEDIA_ENT_F_LENS` 子设备并挂接 `lens-focus`；支持 Android 标准手动对焦（`CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` → `LensPosition` → DAC），真机芯片回读 `0D→0`、`7.14D→511`、`12.14D→870` 精确重复，退出会话自动归位 DAC 0 省电；重启后 `/dev/v4l-subdev*` 权限自动就绪 |
+| 13MP 全像素模式 | ✅ | `hi1337` 双模式：默认 binning 预览 `2104×1560`（30 fps）+ 全像素 `capture_4208x3120_30fps`（`link_freq=720MHz`、4-lane 1440Mbps/lane，寄存器表与 4.19 逐对一致，像素阵列元数据 `[4208 3120]`、物理像面 `≈4.225×3.136 mm`）；软 ISP 输出上限 `4200×3120`，13MP JPEG（约 4.4 MB，`EXIF tag=1`）与 13MP 预览均全幅无接缝。gralloc `lockYCbCr` 后备布局查询修复了 Rogue HIDL gralloc 2.0 下 `0x22` 3 平面 YUV 预览条纹/绿底问题 |
+| 相机 / 3A 与平台已知限制 | ⚠️ | 3A 为 CPU 软件轻量实现，复杂光照下色彩/白平衡为基础水平（已按 4.19 NVRAM 对齐 `againMax=16`、目标亮度 `50/255`、高光阈值 `240/255`）；CPU 模式下不支持数码变焦（`maxZoom=1.0`）与 AF/AE 区域选择（点按测光在 App 内安全回退）；13MP 预览受 CPU 解拜耳开销约 6–7 fps（JPEG 与硬件出流正常）；前置 `GC5035`（5MP）尚未移植，无自动 AF 算法（仅手动 `AF_MODE_OFF`） |
 | GPU | ✅ | 闭源 PowerVR DDK（`pvrsrvkm.ko` / `pvr7_compat.ko`）在严格保持 GPU ABI 的前提下正常加载与渲染 |
 | GNSS 定位芯片与框架 | ⚠️ | `gps_drv` 内核模块、`/dev/stpgps`、WMT GPS 供电与外部 LNA（GPIO91）均真机打通；芯片固件完整下发后输出 1 Hz 原始测量（`FE29` CRC 零错误），可锁定多颗卫星（`state=0x40`），AOSP GNSS AIDL HAL 与 `LocationManager` 星况回调已接入持久运行。室内深处 C/N0 约 20–28 dB-Hz，未解出独立坐标（不注入假定位）；附 PC 端开源 `opengps-mtk` 辅助解算工具 |
 | MicroSD 卡槽 | ⚠️ | 内核 `MMC_MTK` 与 DT 节点、卡检测 GPIO 和供电 regulator 已配置就绪；因测试时未插入存储卡，未做文件系统挂载实测 |
@@ -62,8 +64,9 @@ arch/arm64/boot/dts/mediatek/
 configs/
   dandelion-7.3.8.config            # 真机验证的内核配置基线（含 GPU DDK ABI 不变量）
 drivers/
-  media/i2c/hi1337.c                # hi1337 主摄 V4L2 传感器驱动
-  media/platform/mediatek/isp/      # SENINF / CAMSV 接收与 DMA 驱动（含 XSIZE 修复）
+  media/i2c/hi1337.c                # hi1337 主摄 V4L2 传感器驱动（双模式 2104x1560 / 4208x3120，方向角 0°）
+  media/i2c/cn3927af.c              # CN3927AF VCM 对焦马达 V4L2 lens 子设备驱动（手动对焦）
+  media/platform/mediatek/isp/      # SENINF / CAMSV 接收与 DMA 驱动（含 IMGO_XSIZE=bpl-1 与 bpl 4 字节对齐）
   staging/mtk-connectivity/         # MTK WMT / Wi-Fi (gen4m) / BT / GPS 内核驱动（含 WMT 竞态修复）
 scripts/dandelion/
   build.sh                          # 内核一键构建与 ABI/内嵌 DTB 自动校验
@@ -76,7 +79,8 @@ userspace/
   hal/vibrator/                     # 振动 AIDL HAL 源码（FF_RUMBLE）
   hal/bt-btlinux/                   # 蓝牙 HIDL btlinux HAL 加固源码与测试
   hal/wifi/                         # Wi-Fi OSS HAL 补丁、配置与复用说明
-  apps/liveview/                    # LiveView 验证 App 源码（预览/JPEG/手电筒/振动，无音频权限）
+  hal/camera/                       # OSS libcamera 补丁、构建脚本、IPA/HAL 配置、设备端安装与回滚脚本
+  apps/liveview/                    # LiveView 验证 App 源码（预览/JPEG/手电/闪光/变焦回退/手动对焦/振动，无录音权限）
   gnss/                             # GNSS 桥源码、PC 辅助解算脚本、固件哈希提取工具与星历工具
   bt/ wifi/ gps/ usb-adb/           # 早期已收录的命令行测试器与 USB FFS ADB 守护脚本
 Documentation/dandelion/            # 详细对齐测试报告与分支总览文档
@@ -178,8 +182,8 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
 - **Wi-Fi HAL**：`userspace/hal/wifi/`（上游开源 `haretic/android_device_rabbit_r1` 的 `connectivity/wifi_hal` + 本板补丁，以及 AOSP `wpa_supplicant` gen4m 适配配置）。核心要点：
   - `/dev/wmtWifi` 需设为 `wifi` 组可读写（`1010:1010`, `0660`），否则电源切换超时；
   - `wpa_supplicant.conf` 必须包含 `p2p_disabled=1`，避免 `wlan0` 被登记到 P2P 接口表导致 AIDL `addStaInterface` 返回 `FAILURE_UNKNOWN`。
-- **相机用户态栈**：OSS `libcamera`（`simple` pipeline + CPU `ipa_soft_simple`）源码来自上游 `libcamera` 开源项目；本分支对 `libcamera` 的本地修复补丁（fd 生命周期所有权、软件 ISP 失败回调保护、手电筒接口、hi1337 增益曲线等）说明见 `Documentation/dandelion/`。相机 HAL 层绝不保存图像到磁盘。
-- **LiveView 验证 App**：`userspace/apps/liveview/`（仅申请 `CAMERA`、`VIBRATE` 与定位权限，不申请任何麦克风/录音权限；JPEG 仅在内存中校验 `FFD8`/`FFD9` 头尾与解码尺寸，不写盘）。
+- **相机用户态栈**：`userspace/hal/camera/`（完整可复现构建与部署说明见该目录 `README.md`，根因与 4.19 参数对齐细节见 [相机 4.19 对齐专项报告](Documentation/dandelion/camera-4p19-alignment.md)）。基于上游 `libcamera`（`simple` pipeline + CPU `ipa_soft_simple`）固定提交打本地补丁构建，包含：4.19 NVRAM 提取的曝光/增益参数、`BASEGAIN=64` 增益曲线、`f/2.2`/`3.43 mm`/`ISO 100–3200`/超焦距元数据、像元尺寸、`AE_STATE` 收敛判定、CN3927AF 手动对焦全链路（`LensPosition` 控制表注册与退出自动 DAC 归 0）、手电筒/闪光灯接口、JPEG 缓冲平面修复、`soft_ipa_proxy` 启动断言保护、Rogue HIDL gralloc 2.0 `lockYCbCr` 真实平面布局后备和 `/dev/dma_heap/system` 内部缓冲分配。相机 HAL 层绝不保存图像到磁盘。
+- **LiveView 验证 App**：`userspace/apps/liveview/`（仅申请 `CAMERA`、`VIBRATE` 与定位权限，不申请任何麦克风/录音权限；JPEG 默认仅在内存中校验 `FFD8`/`FFD9` 头尾、解码尺寸与 EXIF 参数，不写相册）。支持 1280×960（30 fps）与 13MP（`4200×3120`）切换、单帧闪光灯拍照、手电筒互斥联动、固定 `content-desc` 便于自动化测试与手动对焦档位。
 
 ---
 
@@ -215,7 +219,7 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
 
 ## 11. 安全注意事项与红线
 
-1. **分区写入红线**：任何时候**只临时写 `boot` 分区（`/dev/block/mmcblk0p33`）与 userdata 测试文件**；测试结束后必须恢复基线 `boot` 镜像并做 64 MiB 全分区哈希回读校验。**绝不写 `recovery`（`/dev/block/mmcblk0p2`）、`preloader`、GPT、`lk`/`lk2`、`boot0`/`boot1` 或 `tee`**。
+1. **分区写入红线**：**绝不写 `recovery`（`/dev/block/mmcblk0p2`）、`preloader`、GPT、`lk`/`lk2`、`boot0`/`boot1` 或 `tee`**。只有 `boot` 分区（`/dev/block/mmcblk0p33`）在刷入已验证内核时被持久更新；刷写前必须用完整 `cat` 将当前 64 MiB `boot` 备份到电脑并核对 SHA-256（绝不能用不带 `iflag=fullblock` 的 `dd` 读回做备份），刷后立即全分区回读校验 SHA-256；回滚原版基线时使用原版 `#219` `boot` 镜像（SHA-256 `11f5f65d84e7a3a8b209d19b2f8ebd826126d862bb42faa8a9d18c368acfa62d`）与 `tools/persist930/` 回滚脚本。
 2. **WMT 模块红线**：`wmt_drv` 一旦加载应保持常驻（Wi-Fi 射频开关只写 `/dev/wmtWifi` 的 `1`/`0` 单字节），**绝不 `rmmod wmt_drv`**（会触发 `kthread_stop` 内核卡死）。
 3. **看门狗与异常重启**：内核命令行保留 `panic=15`。内置 T133 返回 Recovery 驱动 `/dev/t133_return` 的最大超时上限为 **120000 ms**，每次开机只能 arm 一次。
 4. **调试期暴露面**：当前开发阶段 `ro.adb.secure=0`、SELinux 为 permissive/disabled，请只连接可信电脑，切勿在不可信公共网络暴露 ADB 或调试端口。
@@ -227,6 +231,7 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
 
 - [功能对齐与持久化总览](Documentation/dandelion/alignment-930-overview.md)：架构说明、根因对照、快速上手与回滚清单。
 - [完整真机对齐测试报告（脱敏版）](Documentation/dandelion/alignment-930-test-report.md)：包含 Wi-Fi/BT 全协议栈测试、相机 30 fps 长稳 soak、20 步全量回滚往返验证、55 项持久文件哈希一致性核验等原始数据（SSID、MAC、周边设备名与设备序列号已脱敏）。
+- [相机 4.19 对齐专项报告（脱敏版）](Documentation/dandelion/camera-4p19-alignment.md)：方向角定标与 `TextureView` 变换矩阵、CAMSV `IMGO_XSIZE` 字节单位根因与 13MP 接缝破解、CN3927AF 手动对焦全链路、gralloc `lockYCbCr` 布局修复、4.19 NVRAM 3A 参数与真机重启持久化核验数据。
 
 ---
 

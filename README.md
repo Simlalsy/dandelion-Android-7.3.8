@@ -178,6 +178,22 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
 
 > 说明：`pack_boot.py` 与 `verify_boot.py` **不设默认基线路径**，真实打包/校验必须显式传 `--baseline` 指向你本地合法持有、SHA-256 与 `#212` 基线（`98c75707...`）一致的 `boot.img`；基线 `boot.img` 本身绝不提交进仓库。
 
+### 一键只读健康检查（含自动脱敏）
+
+刷机或重启后可用仓库自带工具 `tools/healthcheck_930.py`（纯 Python 标准库，只发只读 adb 命令，不改分区/不挂载/不开相机和音频）快速核对非音频子系统状态：
+
+```bash
+python3 tools/healthcheck_930.py --require-asleep --max-tombstone tombstone_41
+# 或输出 JSON（便于脚本接入）：
+python3 tools/healthcheck_930.py --json
+```
+
+- 覆盖项：`boot`/`recovery` SHA、GPU DDK 模块、Wi-Fi 链路状态与默认网关 ping（解析 `dumpsys connectivity` 路由表）、蓝牙状态、相机 provider 与双摄枚举、SD exFAT 在 `vold` 的挂载与非 root 可读性（未插卡自动标跳过）、GNSS 服务与桥休眠、`stay_on`/息屏策略、`RECORD_AUDIO: deny`、墓碑计数；
+- 全部输出在主机端统一脱敏（不输出 SSID、MAC/BSSID、卷标/UUID、IPv4 地址、文件名/子路径）；`--max-tombstone` 可传入已知最新墓碑名以严格断言零新增崩溃；
+- 两个实测经验避免误判：① Wi-Fi 在息屏休眠时 `mWifiInfo` 里的 `RSSI: -127`、`Link speed: -1Mbps` 是 gen4m 驱动挂起 RSSI 轮询的占位值，只要 `wlan0` `carrier=1` 且 `ping` 0% 丢包即链路正常；② 对 `/storage/<UUID>` 的直接 `ls` 若用未授予存储权限的应用 UID（如 LiveView 无 `READ_EXTERNAL_STORAGE`）会被拒绝，这是 Android 13 作用域存储的正常行为——本机已用非 root `shell`（`sdcard_r`/`sdcard_rw` 组）实测可正常列出卷内条目。
+
+配套纯主机单元测试：`python3 tools/test_healthcheck_930.py`（覆盖脱敏、ping 解析、卷状态解析、默认网关解析与模拟执行，无需连接手机）。
+
 ---
 
 ## 7. 开源 HAL 与用户态组件

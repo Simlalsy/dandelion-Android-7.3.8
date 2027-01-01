@@ -65,7 +65,7 @@
    - 前摄键 `"/base/soc/i2c@11011000/camera_sub@3f"`：`location: front`、`rotation: 270`（与 `camera_device.cpp` 计算出的 `(360 - 90) % 360 = 270` 一致，避免配置旋转不匹配警告）、`focal_length: 2.23`、`aperture: 2.2`。
    - 注意：libcamera 分配 Android `cameraId`（`"0"`/`"1"`）的顺序取决于子设备异步匹配完成先后，**调用方必须按 `CameraCharacteristics.LENS_FACING` 区分前后摄，不能写死 `"0"` 是后摄**。
 4. **手动对焦隔离**：
-   - 前摄无 VCM 马达，DT 中不加 `lens-focus`；libcamera `simple.cpp` 对 `focusLens()` 的所有调用均判空，`LENS_FOCUS_DISTANCE` 手动对焦只作用于带 VCM 的后摄。前摄 `af_modes` 仅含 `OFF`（定焦镜头），`minFocusDistance = 0`，App 自动隐藏手动对焦按钮。
+   - 前摄无 VCM 马达，DT 中不加 `lens-focus`；libcamera `simple.cpp` 对 `focusLens()` 的所有调用均判空，`LENS_FOCUS_DISTANCE` 手动对焦只作用于带 VCM 的后摄。补丁第 14 项在 HAL 层按相机是否支持 `controls::LensPosition` 区分对焦能力：前摄 `af_modes` 仅含 `OFF`（定焦镜头），实测 `minFocusDistance = 0`、`focusDistanceCalibration = UNCALIBRATED`、`flash.info.available = false`（前摄无灯），App 自动隐藏手动对焦按钮（已于真机运行时验证通过）。
 5. **预览变换与前摄镜像**：
    - `LiveView` 已支持双摄切换按钮 `btn_switch_camera`（仅在 `cameraIds.length > 1` 时显示），切换时先关当前相机会话再延时打开另一颗摄像头（避免后摄 1.1V 与前摄 1.2V 的 `vcamd` 瞬时重叠）。
    - 前摄预览的水平镜像矩阵（`dst[i*2] = viewWidth - dst[i*2]`）**本次暂未加入默认 `LiveView`**，留待用户醒后肉眼确认实际镜像/旋转效果后再定。
@@ -96,7 +96,8 @@
 | `configs/ipa/simple/gc5035.yaml` | `3be8b6de8eae338a543c532a1fe9a00265e2465cdaf3f419bbf06c98301951ff` | 与真机文件 SHA 一致 |
 | `configs/camera_hal.yaml` | `f1606aaea55cc84fdc256cb64f1163aa148e978e054a7f478cf87882e3505e8d` | 双摄版配置（前后摄 `rotation`/`focal`/`aperture` 均已生效） |
 | `configs/ipa/simple/hi1337.yaml` | `afcb3eb90c4590f46242d272a039aa349590b1a96befcbb19da3fce11b814a20` | 保持已验证的后摄基线调参（G1 NVRAM 提取版），**不替换为未经充分光照 A/B 验证的 AWB 候选文件** |
-| 手机实测通过的 `ipa_soft_simple.so`（含 Gc5035 helper） | `32721cce7baf48fa9862e4ed6eea50cb65eb684099a23c4c538409177c96d9dd` | 含 `CameraSensorHelperGc5035`，前后摄真机均正常 |
+| 早期含 Gc5035 helper 的 `ipa_soft_simple.so`（历史记录） | `32721cce7baf48fa9862e4ed6eea50cb65eb684099a23c4c538409177c96d9dd` | 早期增量路径构建，含 `CameraSensorHelperGc5035` |
+| **当前手机持久 `ipa_soft_simple.so`**（干净全量构建） | `135679625e532a03f01e03bc809cf366263c823e4ede29ce14f9a061b8cee114` | 当前真机正在运行；含补丁第 13、14 项的整套 4 库精确 SHA 见 `userspace/hal/camera/README.md` |
 
 持久内核（`boot` 分区 `/dev/block/mmcblk0p33`）SHA-256：
 `c167d8919ac41ed813f8b43eb15084653be85c0c2476aac3ce778ac51a460c86`
@@ -135,12 +136,16 @@
 
 ---
 
-## 7. 运维安全经验：避免相机 provider 重启引发的用户态卡死
+## 7. 运维安全经验：ADB 失联取证结论与相机 provider 安全操作纪律
 
-在本轮测试期间（包括在**尚未加入前摄的单后摄 Clean12 构建**测试中），各观察到过一次整机用户态失去响应的现象，共同特征是：
-- Windows 仍能看到 USB 复合设备，但 `adbd` 无响应，重启 PC 端 adb server 后设备显示 `offline`；
-- 内核与外层 PID 1 守护进程仍然存活（没有内核 panic 重启、没有硬件看门狗复位、没有产生新的 native tombstone）；
-- 两次发生时的**测试操作共性**是：在相机会话刚停止或高分辨率 JPEG/流切换在途时，过短时间（如 1 秒）内重启 provider、或对 provider 执行手动循环 `kill -TERM`，或者在多步骤脚本中盲睡固定秒数后立即执行分辨率切换与 UI dump。
+在本轮测试期间，曾观察到两次 PC 端 ADB 失联（设备显示 `offline`、旧 Wi-Fi IP ping 不通）的现象，后续取证已把真相查清：
+
+1. **2027-01-01 凌晨那次长达 6 小时的失联（已拿到完整内核日志铁证）**：在硬复位前先从 Recovery 只读挂载 `p41` 抢救出了外层 `t164` 落盘的 `t164-kmsg.log`（1,114,355 B）。分析证明：
+   - **Linux 内核和 Android `system_server` 全程没有卡死**：外层守护与 `t207-guard` 脉冲的 `uptime` 从 `26844s` 连续推进到 `27209s`（每约 121.4s 准时一条，6 小时从未间断）；`healthd` 电量上报和 Wi-Fi 驱动帧交互一直持续到关机前；全文件 `khungtaskd` 阻塞栈为 **0**、soft lockup / RCU stall 为 **0**、lockdep/WARNING/Oops 为 **0**、新增 native tombstone 为 **0**。
+   - **关机是 `system_server` 正常发起的优雅关机**：日志末尾为 `init: Received sys.powerctl='reboot,userrequested' from pid: 485 (system_server)`，随后正常执行了马达反馈、WMT 蓝牙下电和 `GNSSHAL close()`。
+   - 结论：**真正失联的是 `adbd` / USB 调试通道（叠加当时设置了插线不保持亮屏 `stay_on=0`、60s 息屏休眠，以及 Wi-Fi 漫游导致旧 IP 失效）**，并非内核或相机驱动把系统搞死。下次再遇 `adbd offline` 而 USB 复合设备仍在时，可优先尝试唤醒屏幕或重插 USB 线让 UDC/`adbd` 恢复，避免不必要的硬复位（硬复位后 `t164` 下次正常启动 Android 时会用 `O_TRUNC` 重写 `t164-kmsg.log`）。
+2. **仍然保持严格 provider 操作纪律的原因**：虽然上面两次证明内核未死，但在相机切换/编码在途时粗暴重启 provider 确实会造成 `cameraserver` `waitUntilDrainedLocked` 超时和会话异常；另外使用**混有旧 `.o` 的增量构建目录**拼库也会引发真实的 provider 段错误（见 `userspace/hal/camera/README.md` 警示）。因此继续遵守：
+   - 两次异常发生时的**测试操作共性**还包括：在相机会话刚停止后过短时间（如 1 秒）内重启 provider、手动循环 `kill -TERM` provider，或在多步脚本中盲睡固定秒数后立即切换分辨率并 dump UI。
 
 因此在 `userspace/hal/camera/install_device.sh` 与日常测试脚本中采取以下纪律：
 1. **停 provider 前先 `am force-stop` 所有相机 App 并等待至少 6–8 秒**，让 Camera2/HIDL 客户端完整断开；

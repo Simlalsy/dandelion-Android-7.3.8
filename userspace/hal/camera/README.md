@@ -25,7 +25,7 @@
 2. **JPEG 平面断言修复**：`src/android/camera_stream.cpp` 对后处理输出流（如 `JPEG`）原先错误使用源流 `configuration()`（`NV12` 双平面）构造目标缓冲，导致 `post_processor_jpeg` 触发 `assert(destination->numPlanes() == 1)`；现根据输出流格式（`camera3Stream_->format`）解析真实像素格式构造目标缓冲。
 3. **手电筒与闪光灯支持**：
    - `camera3_hal.cpp` 实现 `hal_set_torch_mode`（写 `/sys/class/leds/sy7803:torch/brightness` 并通过 `torch_mode_status_change` 回调通知框架状态），`hal_set_callbacks` 保存回调；
-   - `camera_capabilities.cpp` 检测背光/补光节点存在后上报 `android.flash.info.available = true`；
+   - `camera_capabilities.cpp` 对**后摄**（且补光灯节点存在）上报 `android.flash.info.available = true`，前摄如实上报 `false`（见第 14 项）；
    - 真机验证 Camera2 `FLASH_MODE_SINGLE` 单帧闪光拍照可真实触发闪光灯管补光（暗场景 JPEG 从 ~240KB 增至 ~555KB，`valid=true`）。
 4. **HI1337 增益模型**：`src/ipa/libipa/camera_sensor_helper.cpp` 的 `CameraSensorHelperHi1337` 按原厂 `BASEGAIN = 64` 线性模型映射：寄存器 `0x0213 = gain/4 - 16`，码值 `64..1024`、步长 `4` 对应实际增益 **`1.0x..16.0x`（步长 `1/16x`）**，使 `ipa_simple` 日志报告正确的 `gain 1-16` 范围。
 5. **真实 `AE_STATE` 状态上报**：
@@ -36,7 +36,7 @@
    - `camera_capabilities.cpp`：`LENS_INFO_MINIMUM_FOCUS_DISTANCE` 设为 4.19 原厂 7cm 微距对应的 **`14.2857f` D**，`LENS_INFO_FOCUS_DISTANCE_CALIBRATION` 如实上报 **`APPROXIMATE`**（线性近似映射，非逐颗标定曲线）；请求模板默认 `LENS_FOCUS_DISTANCE = 0.0f`（无穷远）。遵循 Android Camera2 规范（`AF_MODE` 枚举不含 `MANUAL`），手动对焦通过 **`CONTROL_AF_MODE = OFF` + `LENS_FOCUS_DISTANCE`** 触发，`afAvailableModes` 保持诚实的 `[OFF]`，不虚报 `AUTO`/`MACRO`。
    - `camera_device.cpp`：在 `processControls()` 中把 `AF_MODE_OFF` 下的 `LENS_FOCUS_DISTANCE`（限幅 `0..14.2857` D、检查 `isfinite`）写入 libcamera `controls::LensPosition`，并在结果元数据中回填 `ANDROID_LENS_FOCUS_DISTANCE`。
    - `simple.cpp`：在 `generateControls()` 中（仅当 `sensor_->focusLens()` 非空时）向 `Camera` 控制表注册 `LensPosition`（范围 `0..14.2857`、默认 `0.0`，**否则 `ControlList::set` 会因槽位不存在而静默丢弃**）；在 `queueRequestDevice()` 中把屈光度线性映射为 DAC `round(diop * 1023 / 14.2857)`（限幅 `0..1023`），并用成员 `lastFocusDac_` 记忆上次施加值，**只在目标 DAC 变化时调用 `focusLens()->setFocusPosition()`**，避免驱动内 20ms DAC 建立延时拖慢 30fps 稳态帧率；在 `stopDevice()` 中自动将 VCM 归位 `DAC 0`（线圈电流归零）并重置 `lastFocusDac_ = -1`，防止用户停在近摄档位退出 App 后持续耗电。
-8. **像元尺寸与物理像面元数据**：`src/libcamera/sensor/camera_sensor_properties.cpp` 为 `hi1337` 补充 `.unitCellSize = { 1004, 1005 }`（单位 0.1 nm，对应约 1.004 µm 像元间距），HAL 据此计算的 `SENSOR_INFO_PHYSICAL_SIZE` 为约 `4.225 × 3.136 mm`，与 4.19 原厂 `4.224 × 3.136 mm` 一致。
+8. **像元尺寸与物理像面元数据**：`src/libcamera/sensor/camera_sensor_properties.cpp` 为 `hi1337` 补充 `.unitCellSize = { 1004, 1005 }`（单位 nm 纳米，对应约 1.004 µm 像元间距），HAL 据此计算的 `SENSOR_INFO_PHYSICAL_SIZE` 为约 `4.225 × 3.136 mm`（与 4.19 原厂 `4.224 × 3.136 mm` 一致）；并为 `gc5035` 补充 `.unitCellSize = { 1119, 1116 }`，前摄 `SENSOR_INFO_PHYSICAL_SIZE` 为 `2.900 × 2.170 mm`（与 4.19 原厂 `2.90 × 2.17 mm` 一致）。
 9. **编译兼容**：`include/libcamera/base/utils.h` 为 Android 13 LLVM 14 libc++ 增加 `Duration` 相除的运算符重载；`exposure_mode_helper.cpp` 与 `lux.cpp` 将 chrono 时长相除改为 `.count()` 比值；`debayer_egl.cpp` 将 C++20 `string_view::starts_with` 改为 C++17 `substr` 写法（Android 13 clang-14 默认 gnu++17）。
 10. **PowerVR Rogue / HIDL gralloc 2.0 预览布局与内部缓冲分配器修复（13MP 预览条纹根因修复）**：
    - `src/android/mm/android_camera_buffer.cpp`：本机 `gralloc.rogue.so` 是 HIDL gralloc 2.0，`getPlaneLayouts()`（gralloc 4.0 接口）不返回布局，原代码于是退回“紧凑双平面 NV12、`stride = width`”假布局，导致 `matchesLayout` 拿假布局比假布局恒为真、预览 `(direct)` 直写 gralloc。实际上 gralloc 为 `0x22`（`IMPLEMENTATION_DEFINED`）Surface 分配的是 **3 平面平面 YUV**（如 `4200×3120` 时 `yStride=4224`、`cStride=2112`、`chroma_step=1`），旧直写每行错位且 UV 写错平面，表现为横向拖影条纹 + 底部未写 UV=0 的亮绿带。现补充 **`lockYCbCr` 后备查询**（仅对 NV12/NV21 启用），读取真实 `ystride/cstride/chroma_step` 与相对偏移，按相邻偏移差精确计算各平面 `size`（绝不越界/重叠），正确判定半平面色度交换 `swapsChroma` 或 3 平面 `[Y, Cb, Cr]` 顺序（与 `PostProcessorYuv` 的 `SplitUVPlane` 写入顺序一致）。布局不一致时上游既有逻辑自动把预览流改为 `Type::Internal`，经 `PostProcessorYuv`（`libyuv::NV12Scale` / `SplitUVPlane`）写入目标真实布局，1280 与 13MP 预览均彻底干净正立。
@@ -46,6 +46,10 @@
 
 12. **后处理工作线程先停止再释放资源（修复拍照中切流/关相机死锁）**：上游 `CameraDevice::stop()` 在 `camera_->stop()` 后直接 `descriptors_ = {}` 并 `streams_.clear()`，而 `CameraStream::~CameraStream()` 又在析构函数体里先 `allocatedBuffers_.clear()`/`allocator_.reset()`、之后才析构成员 `worker_` 去 join 后处理线程。当 13MP 高负载 JPEG 仍在 `PostProcessorWorker` 线程内编码时切分辨率（`configureStreams()` 入口即调用 `stop()`）或关闭相机，worker 线程会继续访问已被释放的 `streamBuffer->request`（在编码与 `streamProcessingComplete()` 中解引用并加锁）以及已释放的源帧缓冲（use-after-free / 死锁，真机上会导致 provider 乃至依赖它的系统服务与 adbd 失去响应）。本补丁新增 `CameraStream::stopWorker()`：在 `CameraDevice::stop()` 释放 `descriptors_`/`streams_` 之前先 join 停止全部 worker 线程，并在 `~CameraStream()` 函数体最开头先 `worker_.reset()`，同时为 `process()` 增加 `worker_` 空指针防御。
 13. **GC5035 前置摄像头增益 Helper**：`src/ipa/libipa/camera_sensor_helper.cpp` 新增 `CameraSensorHelperGc5035` 并注册 `"gc5035"`：内核 `gc5035` 驱动的 `ANALOGUE_GAIN` 范围为 `64..1024`（64 = 1.0x、1024 = 16.0x，1 码 = 1/64x），`gainCode(gain)` 返回 `clamp(round(gain*64), 64, 1024)`，`gain(code)` 返回 `code/64.0`，`blackLevel_` 设为 `4096`。缺少该 helper 时软件 ISP 会把码值 64 当作 64x 线性增益导致严重过曝。
+14. **多摄像头静态元数据与手电筒归属隔离（双摄真机运行时验证）**：
+    - `camera_capabilities.cpp`：`flash.info.available` 仅对 `CAMERA_FACING_BACK` 且补光灯节点存在的相机报 `true`，无前灯的前摄报 `false`；`minimumFocusDistance`（`14.2857` 或 `0.0`）、`hyperfocalDistance`（`0.3333` 或 `0.0`）、`focusDistanceCalibration`（`APPROXIMATE` 或 `UNCALIBRATED`）以及请求模板中是否写入 `LENS_FOCUS_DISTANCE` 默认值，全部按该相机 `camera_->controls()` 是否包含 `controls::LensPosition`（即有 VCM 对焦马达）决定。修复前前摄会错误继承后摄的闪光灯与 `14.2857 D` 对焦参数。
+    - `camera_device.cpp`：仅当相机支持 `controls::LensPosition` 时处理 `LENS_FOCUS_DISTANCE` 并执行 `controls.set(LensPosition)`，彻底消除无对焦马达前摄初始化时的 `Control 0x00000028 is not valid` `E libcamera` 报错。
+    - `camera3_hal.cpp`：`hal_set_torch_mode` 不再写死只允许 `camera_id == "0"`（libcamera 相机 ID `"0"`/`"1"` 随子设备枚举顺序变化），改为遍历 `CameraHalManager` 找到 `CAMERA_FACING_BACK` 的真实相机 ID 进行匹配；前摄不再能误绑定或点亮后摄闪光灯。
 
 ## 3. 从零复现构建
 
@@ -190,12 +194,19 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 
 - 当前双摄持久内核 `boot` 分区 SHA-256 为 `c167d8919ac41ed813f8b43eb15084653be85c0c2476aac3ce778ac51a460c86`（ramdisk/tail/cmdline 与基线一致），`recovery` 分区始终为 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 未改动。
 - 重启后零手动 `insmod` / `chown`：前摄自动加载绑定、2 摄像头在线（`Front Orientation: 270` / `Back Orientation: 0`）；前摄预览 `live_fps_30`（`camsv2` 4s `done` 增量 124，`errors=0`），切换后摄 30 fps 且手动对焦 DAC `0/511/870` 精确、后摄 JPEG `286,773 B`（`valid=true`、`EXIF tag=1 fnum=2.2 focal=3.43`），再切回前摄仍 `live_fps_30`；关闭 App 后 VCM DAC 归 0、前摄进入 `suspended`、0 新增墓碑。
-- 手机持久 `ipa_soft_simple.so`（含 `CameraSensorHelperGc5035`，真机双摄测试通过）SHA-256：`32721cce7baf48fa9862e4ed6eea50cb65eb684099a23c4c538409177c96d9dd`。
-- **纯上游可复现干净构建核验（离线通过）**：从纯上游提交 `8cc8d955` + 本仓库最新 `dandelion-libcamera.patch` 在全新 `DAND_WORK` 执行本目录原版 `setup_workdir.sh` 全量干净构建，`rc=0` 一次通过。在与 Clean13 完全相同的绝对构建路径下重编时，4 个库中的 3 个非 IPA 库与真机已验证的 Clean13 **逐字节完全相同**（SHA 相等断言 `True`）：
-  - `libcamera-base.so`：`5d1d3aeabf45bc8fa8a17363a33253839e896800dafeddd511178a7fb9a57eaf`（与 Clean13 相同）
-  - `libcamera.so`：`2969d05f8a0d0b4acbf957f0e4c4eb4a1df37e1ce8bccf13d8e48ebfcca88cfb`（与 Clean13 相同）
-  - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`0f8741831190cf6464d1a8164a170237fb3f708651c931a4dfdc591840d7640e`（与 Clean13 相同）
-  - `ipa_soft_simple.so`：在 Clean13 原构建路径下干净重编（含 Gc5035 helper）SHA 为 `7c5d9e0ecba1ff635062a004cfd276d076c21c4cc6475b388d6635ae3ab3ede2`（471,976 B）；手机上持久安装并真机双摄验证通过的 IPA（同一份源码、在 `libcamera-work` 路径下构建，因 ELF 内嵌 `__FILE__` 绝对路径不同导致对齐与 build-id 不同）SHA 为 `32721cce7baf48fa9862e4ed6eea50cb65eb684099a23c4c538409177c96d9dd`（472,008 B）。这从二进制层面证明新补丁相对 Clean13 **只改动了 IPA 中的 `camera_sensor_helper.cpp`**。
+- **当前补丁与手机持久运行库的精确对应关系（含第 13、14 项，干净全量编译 + 真机运行时验证）**：
+  - `dandelion-libcamera.patch`：大小 **39,334 B**、17 个文件，SHA-256 **`883d91f6d75d71ef7888468a17692d392c830ef31b7813edb58ab84454927c0f`**；已核验纯上游 `8cc8d955` 应用该补丁后的 `src/` 与 `include/` 与实际编译源树 `diff -r` **零差异**。
+  - 以下 4 个库由本目录原版 `setup_workdir.sh` 在**全新 `DAND_WORK` 目录**中全量干净编译（`STAGE=all rc=0`）得出，构建产物已逐一断言**不含任何临时调试统计代码字符串（`DAND_DIAG` 计数为 0）**。这批库已原子安装到手机 `/vendor` 持久目录并在真机完成双摄运行时验证，**当前手机上实际运行的 4 个 `.so` SHA-256 与下表完全一致**：
+    - `libcamera-base.so`：`6bfaaad4bff417895b4dd80e23b199e58315570021917701f8ab703f79cc6c61`（222,728 B）
+    - `libcamera.so`：`a44d9c4cdc04ebefa4102deaef6bc8255a60543063e3097668df55ba82c92d4d`（2,952,104 B）
+    - `ipa_soft_simple.so`（含 `CameraSensorHelperGc5035`）：`135679625e532a03f01e03bc809cf366263c823e4ede29ce14f9a061b8cee114`（472,008 B）
+    - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`d84a5c942cc6a20cc18001a14e8018c3cc70124908d7de60108d198e358b0d40`（840,792 B）
+  - 上述干净构建所用的精确路径环境为：`DAND_WORK=/root/swarm_work/cam_clean_multicam_v1`（长度 38 字符）、脚本包暂存目录 `/root/swarm_work/stage_multicam_clean`。由于 ELF `__FILE__` 内嵌路径字符串长度变化会影响对齐与 build-id，换其它目录路径重编会得到不同 `.so` SHA-256（源码逻辑完全相同），切勿把非同一构建路径的 SHA 混为一谈。
+  - **增量 `.o` 缓存教训（重要警示）**：在复现本组修改时，曾使用旧的增量工作目录运行 `build_libcamera.sh core`；由于早前恢复 `debayer_cpu.cpp` 时保留了旧文件 `mtime`，小于目录中此前编译含调试代码版本的 `debayer_cpu.o` 时间戳，增量脚本跳过编译并链接了旧 `.o`，导致相机 provider 启动后在 `SWIspWorker`（`DebayerCpu::process`）发生段错误（生成 native tombstone）。**随后立即回滚手机为 Clean13 原库恢复安全，再改用全新 `DAND_WORK` 跑原版 `setup_workdir.sh` 干净全量编译（`DAND_DIAG` 为 0）后，双摄测试完全恢复正常、0 新增墓碑。** 因此：**任何用于上机或发布的库，一律在全新 `DAND_WORK` 中通过 `setup_workdir.sh` 干净全量构建，切勿在复用过源文件的增量 `.o` 目录里拼库。**
+  - **真机双摄元数据与运行时验证结果（2027-01-01 真机实测）**：
+    - 后摄静态元数据：`Facing: Back`、`Orientation: 0`、`flash.info.available = true`、`minimumFocusDistance = 14.2857`、`hyperfocalDistance = 0.3333`、`focusDistanceCalibration = APPROXIMATE`、`availableFocalLengths = [3.43]`、`availableApertures = [2.2]`、`physicalSize = [4.2248, 3.1356] mm`；
+    - 前摄静态元数据：`Facing: Front`、`Orientation: 270`、`jpeg.orientation = 270`、`flash.info.available = false`、`minimumFocusDistance = 0.0`、`hyperfocalDistance = 0.0`、`focusDistanceCalibration = UNCALIBRATED`、`availableFocalLengths = [2.23]`、`availableApertures = [2.2]`、`physicalSize = [2.9004, 2.1695] mm`；
+    - 运行时验证（仅开预览读元数据与帧率，**未按快门、未落盘任何图像**）：前摄 `flash_hw=false`、`min_focus=0.00`、`focus_hw=false`，UI 中 `btn_focus` 自动隐藏，预览 `live_fps_30`；切到后摄后 `flash_hw=true`、`min_focus=14.29`、`focus_hw=true`，`btn_focus` 正常显示，预览 `live_fps_30`；**全程 `E libcamera` 日志条数为 0**；测试结束后双摄均回到 `suspended`、VCM DAC 归 `0`、背光 `0`、屏幕 `Asleep`、provider `running`、**0 新增 tombstone**。
 
 ### 历史参考：后摄单摄 Clean13 重启持久化验证摘要（2026-12-31 真机实测）
 

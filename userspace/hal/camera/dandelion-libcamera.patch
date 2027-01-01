@@ -26,21 +26,22 @@ index 9835fd7..ee9b679 100644
  decltype(auto) abs_diff(const T &a, const T &b)
  {
 diff --git a/src/android/camera3_hal.cpp b/src/android/camera3_hal.cpp
-index 0d3a0ad..0b81afa 100644
+index 0d3a0ad..bbcabb9 100644
 --- a/src/android/camera3_hal.cpp
 +++ b/src/android/camera3_hal.cpp
-@@ -6,7 +6,10 @@
+@@ -6,7 +6,11 @@
   */
  
  #include <errno.h>
 +#include <fcntl.h>
  #include <signal.h>
++#include <stdio.h>
 +#include <string.h>
 +#include <unistd.h>
  
  #include <hardware/camera_common.h>
  
-@@ -33,8 +36,11 @@ static int hal_get_camera_info(int id, struct camera_info *info)
+@@ -33,8 +37,11 @@ static int hal_get_camera_info(int id, struct camera_info *info)
  	return CameraHalManager::instance()->getCameraInfo(id, info);
  }
  
@@ -52,7 +53,7 @@ index 0d3a0ad..0b81afa 100644
  	CameraHalManager::instance()->setCallbacks(callbacks);
  
  	return 0;
-@@ -48,10 +54,32 @@ static int hal_open_legacy([[maybe_unused]] const struct hw_module_t *module,
+@@ -48,10 +55,44 @@ static int hal_open_legacy([[maybe_unused]] const struct hw_module_t *module,
  	return -ENOSYS;
  }
  
@@ -61,7 +62,19 @@ index 0d3a0ad..0b81afa 100644
 +static int hal_set_torch_mode(const char *camera_id, bool enabled)
  {
 -	return -ENOSYS;
-+	if (!camera_id || strcmp(camera_id, "0") != 0)
++	CameraHalManager *mgr = CameraHalManager::instance();
++	unsigned int count = mgr->numCameras();
++	char backId[16] = {};
++	bool foundBack = false;
++	for (unsigned int i = 0; i < count; i++) {
++		struct camera_info info {};
++		if (mgr->getCameraInfo(i, &info) == 0 && info.facing == CAMERA_FACING_BACK) {
++			snprintf(backId, sizeof(backId), "%u", i);
++			foundBack = true;
++			break;
++		}
++	}
++	if (!foundBack || !camera_id || strcmp(camera_id, backId) != 0)
 +		return -EINVAL;
 +
 +	const char *path = "/sys/class/leds/sy7803:torch/brightness";
@@ -89,7 +102,7 @@ index 0d3a0ad..0b81afa 100644
  
  /*
 diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
-index 14ceb3b..ec346ff 100644
+index 14ceb3b..36d1086 100644
 --- a/src/android/camera_capabilities.cpp
 +++ b/src/android/camera_capabilities.cpp
 @@ -13,6 +13,7 @@
@@ -109,48 +122,53 @@ index 14ceb3b..ec346ff 100644
  	};
  	staticMetadata_->addEntry(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
  				  sensitivityRange);
-@@ -1273,7 +1274,9 @@ int CameraCapabilities::initializeStaticMetadata()
+@@ -1273,7 +1274,10 @@ int CameraCapabilities::initializeStaticMetadata()
  		    ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
  
  	/* Flash static metadata. */
 -	char flashAvailable = ANDROID_FLASH_INFO_AVAILABLE_FALSE;
-+	char flashAvailable = access("/sys/class/leds/sy7803:torch/brightness", F_OK) == 0
++	char flashAvailable = (facing_ == CAMERA_FACING_BACK &&
++			       access("/sys/class/leds/sy7803:torch/brightness", F_OK) == 0)
 +		? ANDROID_FLASH_INFO_AVAILABLE_TRUE
 +		: ANDROID_FLASH_INFO_AVAILABLE_FALSE;
  	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE,
  				  flashAvailable);
  
-@@ -1311,13 +1314,16 @@ int CameraCapabilities::initializeStaticMetadata()
+@@ -1311,13 +1315,18 @@ int CameraCapabilities::initializeStaticMetadata()
  	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
  				  opticalStabilizations);
  
 -	float hypeFocalDistance = 0;
-+	float hypeFocalDistance = 0.3333f; /* Stock HYNIX_HI1337_I 0.3333 D */
++	const bool hasFocusLens = camera_ && camera_->controls().count(&controls::LensPosition);
++	float hypeFocalDistance = hasFocusLens ? 0.3333f : 0.0f; /* Stock HYNIX_HI1337_I 0.3333 D */
  	staticMetadata_->addEntry(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
  				  hypeFocalDistance);
  
 -	float minFocusDistance = 0;
-+	float minFocusDistance = 14.2857f; /* Stock HYNIX_HI1337_I 7 cm macro = 14.2857 D */
++	float minFocusDistance = hasFocusLens ? 14.2857f : 0.0f; /* Stock HYNIX_HI1337_I 7 cm macro = 14.2857 D */
  	staticMetadata_->addEntry(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
  				  minFocusDistance);
-+	uint8_t focusDistCal = ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE;
++	uint8_t focusDistCal = hasFocusLens ? ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE
++					    : ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
 +	staticMetadata_->addEntry(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
 +				  focusDistCal);
  
  	/* Noise reduction modes. */
  	{
-@@ -1623,6 +1629,9 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+@@ -1623,6 +1632,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
  	uint8_t afMode = ANDROID_CONTROL_AF_MODE_OFF;
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
  
-+	float lensFocusDistance = 0.0f;
-+	requestTemplate->addEntry(ANDROID_LENS_FOCUS_DISTANCE, lensFocusDistance);
++	if (camera_ && camera_->controls().count(&controls::LensPosition)) {
++		float lensFocusDistance = 0.0f;
++		requestTemplate->addEntry(ANDROID_LENS_FOCUS_DISTANCE, lensFocusDistance);
++	}
 +
  	uint8_t afTrigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_TRIGGER, afTrigger);
  
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index c8aaaac..5d3409b 100644
+index c8aaaac..d158310 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
 @@ -607,6 +607,13 @@ void CameraDevice::stop()
@@ -177,7 +195,7 @@ index c8aaaac..5d3409b 100644
  		if (!fd.isValid()) {
  			LOG(HAL, Fatal) << "No valid fd";
  			return nullptr;
-@@ -1073,6 +1081,28 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+@@ -1073,6 +1081,29 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
  		controls.set(controls::draft::FaceDetectMode, data[0]);
  	}
  
@@ -193,7 +211,8 @@ index c8aaaac..5d3409b 100644
 +		/* Android Camera2 manual focus uses CONTROL_AF_MODE_OFF with
 +		 * LENS_FOCUS_DISTANCE in dioptres (0 = infinity). */
 +		if (haveFocusDist && afModeVal == ANDROID_CONTROL_AF_MODE_OFF &&
-+		    std::isfinite(focusDioptre)) {
++		    std::isfinite(focusDioptre) &&
++		    camera_->controls().count(&controls::LensPosition)) {
 +			constexpr float maxDioptre = 14.2857f;
 +			if (focusDioptre < 0.0f)
 +				focusDioptre = 0.0f;
@@ -206,7 +225,7 @@ index c8aaaac..5d3409b 100644
  	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
  		const int32_t data = *entry.data.i32;
  		int32_t testPatternMode = controls::draft::TestPatternModeOff;
-@@ -1751,7 +1781,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1751,7 +1782,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
  	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
  
@@ -219,7 +238,7 @@ index c8aaaac..5d3409b 100644
  	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
  
  	value = ANDROID_CONTROL_AF_MODE_OFF;
-@@ -1799,6 +1833,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1799,6 +1834,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  	float focal_length = capabilities_.focalLength();
  	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
  
@@ -969,15 +988,18 @@ index f5a7c50..cd08254 100644
  	bool metadataRequired = false;
  
 diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
-index 2804315..27fd954 100644
+index 2804315..4338c82 100644
 --- a/src/libcamera/sensor/camera_sensor_properties.cpp
 +++ b/src/libcamera/sensor/camera_sensor_properties.cpp
-@@ -151,6 +151,9 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+@@ -151,6 +151,12 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
  			},
  			.sensorDelays = { },
  		} },
 +		{ "hi1337", {
 +			.unitCellSize = { 1004, 1005 },
++		} },
++		{ "gc5035", {
++			.unitCellSize = { 1119, 1116 },
 +		} },
  		{ "hm1246", {
  			.unitCellSize = { 3000, 3000 },

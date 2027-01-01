@@ -161,3 +161,9 @@
 - 板级 DTS 与内嵌 FDT：`arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dts`、`drivers/misc/bringup_fdt_blob.h`
 - 内核修复：`drivers/media/i2c/hi1337.c`（`dvdd_voted`）、`drivers/media/v4l2-core/v4l2-subdev.c`（Streams API 默认开）、`drivers/media/platform/mediatek/isp/mtk_seninf.c`（去 `DL_FLAG_PM_RUNTIME`）
 - 用户态构建与部署：`userspace/hal/camera/`（`build_gc5035_ko.sh`、`install_device.sh`、`etc/bin/zz930-gc5035-load.sh`、`etc/init/dandelion-camera.rc`、`configs/camera_hal.yaml`、`configs/ipa/simple/gc5035.yaml`）
+
+
+## 附：主摄 orient90 更新（2027-01-02）
+
+- 后摄 `SENSOR_ORIENTATION` 已由 0 修正为 90（`camera_hal.yaml` `rotation: 90`，补丁 orient90），前摄保持 `Orientation: 270` 不变；前摄驱动、链路与元数据未变。
+- 前摄预览镜像/方向与前摄 JPEG 成片方向仍待用户本人肉眼确认（不主动截/拍前摄人像）。

@@ -80,3 +80,10 @@
 - **无 PDAF / 激光对焦**：纯对比度检测，暗光极低纹理场景（如纯白墙面）按算法返回 `NOT_FOCUSED_LOCKED`（`minScore` 阈值）或最佳对比度位置。
 - **`camera.autofocus` feature XML 暂未声明**：特性 XML、`tools/healthcheck_930.py` 与 `feature_xml` 回滚测试预期将单独作为一个特性声明开关变更验证，不在本提交内半开半关。
 - **手动 ISO/快门、AE 锁定仍未开放**：`aeAvailableModes` 保持 `[ON]`、`aeLockAvailable=false`（不将尚未验证传感器真实像素积分响应的手动曝光半成品暴露给 App）。
+
+
+## 附：camera.autofocus feature 声明落地（2027-01-02）
+
+- AF v3 跨热重启验证通过后，`userspace/hardware-features/files/zz930-camera-and-touch.xml` 已追加 `<feature name="android.hardware.camera.autofocus" />`（不声明 `camera.front.autofocus`），新 SHA-256 `6a342bbeacf30d33b0b5bde7f5d3ea9551febe9ddd2ede20e8b6a5389af36623`（1,585 B）。
+- 已安装到手机 `/vendor/etc/permissions/` 并热重启验证：`pm list features` 出现 `feature:android.hardware.camera.autofocus`、`camera.flash`、`camera.front`；`tools/healthcheck_930.py --require-hardware-features` 与 feature 回滚测试预期已同步为要求 `camera.autofocus`。
+- 设备当前内核为 feat738（`boot` SHA-256 `e8f3653a...`），手机 `/vendor` 运行 orient90 相机 4 库 + AF v3。

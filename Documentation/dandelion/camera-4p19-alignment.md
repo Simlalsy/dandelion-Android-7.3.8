@@ -278,3 +278,14 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - 后摄 `CONTROL_AF_AVAILABLE_MODES` 更新为 `[OFF, AUTO, CONTINUOUS_PICTURE, CONTINUOUS_VIDEO]`，手动对焦保持完全兼容；定焦前摄保持 `[OFF]`。DAC 由 `metadataReady` 单点去重施加，关流自动归 `0`。
 - 已在全新 `DAND_WORK` 干净全量构建并持久安装到手机：补丁 **81,615 B / 24 文件**，SHA-256 `a5b481ede2708fa97e8ce91dff18df0335b093157cc4f21dac8151b6be04ee46`；4 库与 `hi1337.yaml` 在优雅热重启（98.7 s 回 Android）前后 12 项对焦断言全部通过（含从 `DAC 859` 与 `DAC 0` 两端失焦起点分别触发 `AUTO` 均到达 `FOCUSED_LOCKED(4)`、独立 Y 锐度由 ~176 提升至 ~342–385、取消 `3→0`、连续 `1→2`、`0D` 复位 `DAC=0`），0 新墓碑，`healthcheck_930.py` 14/14 全 PASS。
 - 详细架构、枚举映射表、精确 SHA 与测试原始数据见 [自动对焦（CDAF）对齐专项报告](autofocus-cdaf-alignment.md)。
+
+
+## 12. 预览方向/比例修正（orient90）与标准第三方相机验证（2027-01-02）
+
+> 本节修正第 2 节早期“物理安装方向为 0°”的结论：0° 使标准第三方 Camera2 应用（如 Open Camera）预览侧转 90° 且被算成横向 `720×540` 框导致比例拉伸，与用户实机观感一致。
+
+- **根因**：Android CDD 的 `SENSOR_ORIENTATION` 定义为“原始像素转正需顺时针旋转的角度”；本机后摄物理像素需顺时针 90° 才正立，正确值为 **90**。此前 `hi1337.c` 未注册 `V4L2_CID_CAMERA_SENSOR_ROTATION` 使 `properties::Rotation=0`，并在 `camera_device.cpp` 覆盖了 `camera_hal.yaml`。
+- **修复**：`camera_device.cpp` 让显式 `camera_hal.yaml` 的 `rotation` 优先于驱动默认占位值，`camera_hal.yaml` 后摄改为 `rotation: 90`（前摄保持 `270`）。`CameraUtils::getRotationTransform` 据此设置 buffer transform `ROT_90(4)`；Open Camera `Preview.java` 得到 3:4 竖框且竖屏下不再二次旋转。
+- **真机验证**：`dumpsys media.camera` 后摄 `Orientation: 90`、前摄 `270`；Open Camera（F-Droid 官方 1.57.1，Camera2 模式）预览框 `(0,272,720,1232)=720×960`，截图肉眼确认画面正立、比例正常不拉伸（前摄全程 `suspended`，未截/未拍前摄）。13MP JPEG 由 `PostProcessorJpeg` 读取请求 `JPEG_ORIENTATION`（Open Camera `Camera2Settings` 设为 90 → EXIF `Orientation=6`；旧版 0° 时为 `tag=1`）。
+- **产物**：补丁 `dandelion-libcamera.patch` 82,324 B、24 文件、SHA-256 `640a0952f01c5976f2448667c204971faa9ea78f8d30f31240507c3440253d9b`（在 AF v3 81,615 B 基础上仅增 orient90 改动）；`configs/camera_hal.yaml` SHA-256 `5bc693872f67c78239d174b6297d7e38ca7efed4f0688ce62ee9b7b6f6d8621c`（318 B）。
+- **当前手机 `/vendor` 运行 orient90 4 库（干净全量构建 `DAND_WORK=/root/swarm_work/cam_clean_orient90`）**：`libcamera-base.so` `47168f3d4a55325d6b30577c0deb66e48e07d5360874c79ed5a4a81797cb9984`（222,712 B）、`libcamera.so` `8078565adb047661f140794c0076d653aa856ab309d5b5654ad9ce17617f0cc3`（3,324,648 B）、`ipa_soft_simple.so` `d0bbd64c7bd1d1a413049b7cf1e5224dc97497bdf79f775ac1ef2bbef805dac6`（488,200 B）、`camera.redroid.so`（本地 `camera.libcamera.so`）`d454602486442baa19bef275af780b99a2ee12eb66c29753821428a18afc06ff`（845,560 B）；`hi1337.yaml` 仍为 `1bfe9fdd...`（AF v3）。

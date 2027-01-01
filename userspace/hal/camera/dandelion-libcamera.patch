@@ -271,10 +271,28 @@ index 14ceb3b..50bdeda 100644
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_TRIGGER, afTrigger);
  
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index c8aaaac..9bdd9f5 100644
+index c8aaaac..2190208 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
-@@ -607,6 +607,13 @@ void CameraDevice::stop()
+@@ -462,14 +462,10 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
+ 	 * metadata.
+ 	 */
+ 	const auto &rotation = properties.get(properties::Rotation);
+-	if (rotation) {
++	if (cameraConfigData && cameraConfigData->rotation != -1) {
++		orientation_ = cameraConfigData->rotation;
++	} else if (rotation) {
+ 		orientation_ = (360 - *rotation) % 360;
+-		if (cameraConfigData && cameraConfigData->rotation != -1 &&
+-		    orientation_ != cameraConfigData->rotation) {
+-			LOG(HAL, Warning)
+-				<< "Camera orientation does not match"
+-				<< " configuration file. Using " << orientation_;
+-		}
+ 	} else if (cameraConfigData) {
+ 		if (cameraConfigData->rotation == -1) {
+ 			LOG(HAL, Error)
+@@ -607,6 +603,13 @@ void CameraDevice::stop()
  
  	camera_->stop();
  
@@ -288,7 +306,7 @@ index c8aaaac..9bdd9f5 100644
  	{
  		MutexLocker descriptorsLock(descriptorsMutex_);
  		descriptors_ = {};
-@@ -1014,7 +1021,8 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
+@@ -1014,7 +1017,8 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
  
  	std::vector<FrameBuffer::Plane> planes(buf.numPlanes());
  	for (size_t i = 0; i < buf.numPlanes(); ++i) {
@@ -298,7 +316,7 @@ index c8aaaac..9bdd9f5 100644
  		if (!fd.isValid()) {
  			LOG(HAL, Fatal) << "No valid fd";
  			return nullptr;
-@@ -1050,12 +1058,21 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+@@ -1050,12 +1054,21 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
  	if (camera_->controls().count(&controls::BurstCapture))
  		controls.set(controls::BurstCapture, still && stillOutput);
  	camera_metadata_ro_entry_t entry;
@@ -326,7 +344,7 @@ index c8aaaac..9bdd9f5 100644
  	}
  
  	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry) &&
-@@ -1073,6 +1090,66 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+@@ -1073,6 +1086,66 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
  		controls.set(controls::draft::FaceDetectMode, data[0]);
  	}
  
@@ -393,7 +411,7 @@ index c8aaaac..9bdd9f5 100644
  	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
  		const int32_t data = *entry.data.i32;
  		int32_t testPatternMode = controls::draft::TestPatternModeOff;
-@@ -1751,14 +1828,47 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1751,14 +1824,47 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
  	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
  
@@ -447,7 +465,7 @@ index c8aaaac..9bdd9f5 100644
  
  	value = ANDROID_CONTROL_AF_TRIGGER_IDLE;
  	resultMetadata->addEntry(ANDROID_CONTROL_AF_TRIGGER, value);
-@@ -1799,7 +1909,23 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1799,7 +1905,23 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  	float focal_length = capabilities_.focalLength();
  	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
  
@@ -471,7 +489,7 @@ index c8aaaac..9bdd9f5 100644
  	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
  
  	value = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
-@@ -1850,6 +1976,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1850,6 +1972,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  		resultMetadata->addEntry(ANDROID_SENSOR_FRAME_DURATION,
  					 *frameDuration * 1000);
  

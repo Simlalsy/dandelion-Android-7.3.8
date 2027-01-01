@@ -47,17 +47,17 @@ AOSP 13 `frameworks/base/core/java/com/android/server/SystemConfig.java` 原生�
 - 我们**完全不修改** `handheld_core_hardware.xml` 或其它已有 XML 的任何字节（真机前后核验 `handheld_core_hardware.xml` SHA-256 恒为 `c376510e1d8822ac730351c20d07a7873d7456a0db9a4bdf4b56cfc453eeb21b`），自然**一行也不会触碰音频/麦克风 feature**；
 - 独立文件放在 `/vendor/etc/permissions/zz930-unavailable-sensors.xml`，无论按文件名排在 `handheld_core_hardware.xml` 前面还是后面都能正确移除。
 
-### 2.2 为什么只加 `camera.flash` 而不加 `camera.autofocus`
+### 2.2 `camera.flash` / `camera.front` / `camera.autofocus` 声明
 
-本机后摄虽有 CN3927AF VCM 马达，但 libcamera 当前 `simple` 管线只上报 `LENS_INFO_AVAILABLE_AF_MODES = {OFF}`（手动对焦通过 `CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` 实现），并无自动对焦状态机。AOSP 现成的 `android.hardware.camera.flash-autofocus.xml` 会同时声明 `autofocus` 与 `flash`，直接套用会虚标自动对焦能力。故本包只声明 `android.hardware.camera.flash` 与 `android.hardware.camera.front`，`camera.autofocus` 保持 `false`，留待自动对焦算法真正可用后再加。
+最初 libcamera `simple` 管线只上报 `LENS_INFO_AVAILABLE_AF_MODES = {OFF}`，故本包曾只声明 `camera.flash` 与 `camera.front`、不声明 `camera.autofocus`。
 
-> **2027-01-01 更新**：主摄对比度自动对焦算法（IPA `Af` 模块）现已实现并通过跨热重启真机验证（后摄 `CONTROL_AF_AVAILABLE_MODES` 已为 `[0, 1, 4, 3]`，详见[自动对焦专项报告](autofocus-cdaf-alignment.md)）。对应 libcamera 代码与 `hi1337.yaml` 已先行提交；`camera.autofocus` feature XML **仍未声明**（保持 `false`），因为 `tools/healthcheck_930.py` 与特性 XML 回滚测试当前将该特性期望写为 `False`，特性声明开关与测试预期更新将作为一个独立变更完整验证后落地。
+> **2027-01-02 更新**：主摄对比度自动对焦（IPA `Af` 模块）已通过跨热重启真机验证（后摄 `CONTROL_AF_AVAILABLE_MODES=[0, 1, 4, 3]`，详见[自动对焦专项报告](autofocus-cdaf-alignment.md)）；本包现已声明 `android.hardware.camera.autofocus`（前摄定焦，不声明 `camera.front.autofocus`）。新 XML SHA-256 `6a342bbeacf30d33b0b5bde7f5d3ea9551febe9ddd2ede20e8b6a5389af36623`（1,585 B）已安装并热重启验证：`pm list features` 出现 `feature:android.hardware.camera.autofocus`、`camera.flash`、`camera.front`；`tools/healthcheck_930.py --require-hardware-features` 与回滚层测试预期同步更新。
 
 ## 3. 交付文件与精确哈希
 
 | 手机持久路径 | 大小（字节） | 权限 | SHA-256 |
 |---|---:|---|---|
-| `/vendor/etc/permissions/zz930-camera-and-touch.xml` | 1,399 | `0644 root:root` | `b48e6217a9a4163aaccfc099f69cf8b21b2e0a0394cdca440605952fdc1f751b` |
+| `/vendor/etc/permissions/zz930-camera-and-touch.xml` | 1,585 | `0644 root:root` | `6a342bbeacf30d33b0b5bde7f5d3ea9551febe9ddd2ede20e8b6a5389af36623` |
 | `/vendor/etc/permissions/zz930-unavailable-sensors.xml` | 1,107 | `0644 root:root` | `4441ab144eb78d0c12bf01e582895599f82bd68b273dfe59a18f8ecd740d85d9` |
 
 源码与安装器位于仓库 `userspace/hardware-features/`（含 `install_device.sh install|rollback` 安装/回滚脚本、沙箱测试和 README）。备份记录在 `/data/vendor/feature_xml_backup/manifest.tsv`，回滚后归档改名为 `feature_xml_backup.rolledback.<pid>` 防二次误回滚。
@@ -72,7 +72,7 @@ AOSP 13 `frameworks/base/core/java/com/android/server/SystemConfig.java` 原生�
    - 热重启后新 `boot_id` 生效，`pm list features` 变为 **52** 项（`49 + 5 新增 - 2 移除 = 52`）：
      - 新增 5 项全部存在：`android.hardware.camera.flash`、`android.hardware.camera.front`、`android.hardware.touchscreen.multitouch`、`android.hardware.touchscreen.multitouch.distinct`、`android.hardware.touchscreen.multitouch.jazzhand`；
      - 移除 2 项全部消失：`android.hardware.sensor.accelerometer`、`android.hardware.sensor.compass`；
-     - `android.hardware.camera.autofocus` 仍为 `False`（符合预期）；
+     - `android.hardware.camera.autofocus` 当时为 `False`（历史状态；2027-01-02 随 AF CDAF 落地已声明并验证为 `True`，见 2.2 更新）；
      - 原有 `bluetooth`、`bluetooth_le`、`camera`、`camera.any`、`location.gps`、`touchscreen`、`wifi` 等全部保留。
    - 交叉一致性确认：`dumpsys media.camera` 前摄 `Has a flash unit: false` / 后摄 `true`，`dumpsys sensorservice` 仍为 `No Sensors on the device (devInitCheck: -19)`——feature 声明与实际硬件列表现在**完全一致**。
 3. **真机回滚验证**：运行独立的 `install_device.sh rollback`（脚本单独拷到 `/data/local/tmp` 测试不依赖包目录），两个 XML 被正确删除、备份目录归档为 `.rolledback.<pid>`；热重启 **101.4s** 后 `pm list features` **精确等于原始 49 项集合（Python 集合差集 `diff = 0`）**。
@@ -92,4 +92,4 @@ AOSP 13 `frameworks/base/core/java/com/android/server/SystemConfig.java` 原生�
 ## 6. 诚实边界说明
 
 - **传感器硬件本身仍未工作**：本包只是把 `PackageManager` feature 声明改成与“当前传感器尚未移植”的真实状态一致，**不代表 4.19 的加速度/光距传感器已在 7.3.8 上可用**。SCP Nanohub 栈移植仍是独立的平台级待办。
-- **自动对焦 feature 待 AF 算法后补**：`camera.autofocus` 保持未声明，等 libcamera AF 算法（CDAF）或成熟开源 AF 状态机补齐并在真机验证后再声明。
+- **自动对焦 feature 已补齐并验证**：后摄 CDAF（AF v3）真机跨重启验证通过后已声明 `camera.autofocus`（2027-01-02）；前摄定焦仍不声明 `camera.front.autofocus`。

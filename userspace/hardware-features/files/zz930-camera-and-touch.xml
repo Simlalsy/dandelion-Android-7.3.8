@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Hardware feature declarations matching verified dandelion (#930) hardware capabilities:
+
+  - android.hardware.camera.flash: rear SY7803 torch/flash verified via CameraManager.setTorchMode
+    (HAL reports flash.info.available=true for back camera only).
+  - android.hardware.camera.front: front GC5035 camera enumerated (LENS_FACING_FRONT).
+  - Note: android.hardware.camera.autofocus is intentionally NOT declared because current
+    libcamera simple AF modes only report OFF (manual focus uses LENS_FOCUS_DISTANCE).
+  - Touchscreen multitouch (jazzhand): NVTCapacitiveTouchScreen (spi-nt36525b) exposes Type-B
+    MT protocol (ABS_MT_SLOT max=9 -> 10 independent slots, ABS_MT_TRACKING_ID, POSITION_X/Y,
+    TOUCH_MAJOR, PRESSURE) verified via getevent -p ioctl capability query.
+    These entries complete the official AOSP multitouch.jazzhand feature set.
+-->
+<permissions>
+    <feature name="android.hardware.camera.flash" />
+    <feature name="android.hardware.camera.front" />
+    <feature name="android.hardware.touchscreen" />
+    <feature name="android.hardware.faketouch" />
+    <feature name="android.hardware.touchscreen.multitouch" />
+    <feature name="android.hardware.touchscreen.multitouch.distinct" />
+    <feature name="android.hardware.touchscreen.multitouch.jazzhand" />
+</permissions>

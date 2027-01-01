@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Opt out of unimplemented motion/compass features inherited from generic handheld_core_hardware.xml.
+  SystemConfig.java processes mUnavailableFeatures AFTER reading all permission XMLs, so
+  filename sort order relative to handheld_core_hardware.xml does not matter.
+
+  Why: on this 7.3.8 kernel, 4.19 accelerometer/gyro/ALS sensors live behind the SCP Nanohub
+  coprocessor bus which is not ported yet. `dumpsys sensorservice` reports:
+    "No Sensors on the device" (devInitCheck : -19 / -ENODEV).
+  Declaring FEATURE_SENSOR_ACCELEROMETER/FEATURE_SENSOR_COMPASS while SensorManager returns
+  null from getDefaultSensor() causes NPEs in apps that trust hasSystemFeature().
+
+  Remove this XML only after a real accelerometer/compass sensor HAL is present and verified
+  in dumpsys sensorservice. No audio/microphone features are touched here.
+-->
+<permissions>
+    <unavailable-feature name="android.hardware.sensor.accelerometer" />
+    <unavailable-feature name="android.hardware.sensor.compass" />
+</permissions>

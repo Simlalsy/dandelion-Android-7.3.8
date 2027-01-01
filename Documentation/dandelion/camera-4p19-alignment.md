@@ -304,3 +304,5 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 结论：`threads: 8` 在 8 核 SoC 上明显改善两种预览场景的流畅度（尤其 Open Camera 挂 13MP JPEG 流时的全分辨率软解拜耳），CPU 仍有约 3.5 核余量；配置 SHA-256 由 `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` 变为 `f4b5e94453838a81cd0481dfedb7fb757f5af42e3898f9a2f1c051cd2a5eabe5`。手机端已原子替换并核验 SHA，provider 重启后正常。
 
 - 跨优雅热重启验证（2027-01-02）：`/vendor/bin/zz930-reboot-android` 98.1 s 回到 `sys.boot_completed=1`（新 `boot_id=5c93dd60-65ad-49eb-b8f0-c6319e61435d`），`configuration.yaml` SHA `f4b5e944...`、4 个 libcamera 库 SHA、`boot`/`recovery` 分区 SHA 全部保留；provider `running`、无活跃相机会话、前后摄均 `suspended`、墓碑仍 100、`RECORD_AUDIO` 保持 `deny`、`tcp_rmem/tcp_wmem` 持久值保持；随后已熄屏 `Asleep` 背光 0。
+
+- 持续压力验证（2027-01-02，Open Camera 后摄预览+13MP JPEG 流，约 42 s 连续）：每 ~7.1 s 窗口帧数 28→87→148→208→266→326→385，持续 8.2–8.6 fps（无热降频）；`soc-thermal` 51.7→58.4°C、`cpu-big` 49.0→57.5°C、`cpu-little` 51.7→56.8°C、`gpu` 42.7→46.7°C、电池 21.9→22.4°C，CPU 维持 2.2 GHz/1.7 GHz 最高频，远低于 85°C/95°C passive/critical trip；测试后熄屏静置温度回落至约 35°C，前后摄 `suspended`、墓碑仍为 100。

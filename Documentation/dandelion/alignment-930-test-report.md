@@ -13,7 +13,7 @@
 - **红外（IR）结论修正——本机硬件不存在，相关实现已从发布分支移除**：早期测试曾在 PWM GPIO90（PWM0）上通过 `pwm-ir-tx` / LIRC 生成 `/dev/lirc0`，并临时部署 `IConsumerIr` HAL，`lirc` 写入返回正确字节数（`w=68`）。但那只是 SoC 引脚的电波形，**本机物理上没有红外发射器（没有 IR LED）**，不存在红外光输出。用户已明确确认：“这台设备没有红外，也没有指纹”。发布分支不包含红外 HAL 服务及其 `.rc` / VINTF、`android.hardware.consumerir.xml` feature 声明或 `pwm-ir-tx` 设备树节点，`LiveView` 已移除红外按钮与 `TRANSMIT_IR` 权限。因此 §1 原功能表与“红外发射已持久可用”的旧结论全部撤回：**红外不计入可用/已持久功能**，只在 §5.2 保留一段历史说明。
 - **持久清单与历史快照**：发布分支 `tools/persist930/persist_device.py` 的清单已去掉 4 个旧 IR 实验文件（`zz930-ir.rc`、`zz930-ir-service`、`zz930-ir.xml`、`android.hardware.consumerir.xml`），发布分支清单为 51 个持久文件。报告保留的 48/48（12:19）、55/55（13:57、15:38）持久文件哈希实测是原测试现场快照的历史记录（55 个中包含上述 4 个文件）；§7.2 已按发布分支清单列出，§8.3、§9.4、§10.4D 中当时“在线/存在”的 IR 记录均明确标注为已移除的实验性历史，不代表发布分支现状。旧机器升级前的清理步骤见总览。
 - **指纹（Goodix）结论补充——本机物理不存在，正式关闭**：SPI0 真机按 4.19 原厂 `gf_spi_tee.c` 协议复位并读芯片 ID 时 MISO 全部为 `0xFF`，无从机应答；4.19 DT 的 `goodix-fp` 是多 SKU 共用模板节点。用户亦明确确认本机没有指纹。因此指纹不属于待恢复项，发布分支不启用指纹 HAL/驱动，也不移植私有 TEE 指纹栈。
-- **GNSS 状态边界**：框架层 `IGnss/default` AIDL HAL、原生 `LocationManager` 绑定与 `GnssStatus` 星况上报已持久打通；最佳会话 6 颗卫星同时 `state=0x40` 锁定、11 颗跟踪、`used=3` 回调，系统 KPI 772 条 CN0 报告。但室内 C/N0 20–28 dB-Hz 下未解出坐标（`last location=null`，坚持零假定位注入），不能宣称已实现可用的定位坐标 fix。PC 工具 `userspace/gnss/gnss_live_agps_feed.py` 预载 BKG 公开星历并做强星聚焦，坐标不打印不落盘；C++ 本地解算数学库 `userspace/hal/gnss/zz930_gnss_local.hpp` 已随源码整理，**手机端独立接入尚未完成验证，不是已上线的独立定位**。§5.4、§8.4 是较早阶段的记录，最终状态以 §9.2、§10.3、§10.4 为准。
+- **GNSS 状态边界**：框架层 `IGnss/default` AIDL HAL、原生 `LocationManager` 绑定与 `GnssStatus` 星况上报已持久打通；最佳会话 6 颗卫星同时 `state=0x40` 锁定、11 颗跟踪、`used=3` 回调，系统 KPI 772 条 CN0 报告。但室内 C/N0 20–28 dB-Hz 下未解出坐标（`last location=null`，坚持零假定位注入），不能宣称已实现可用的定位坐标 fix。PC 工具 `userspace/gnss/gnss_live_agps_feed.py` 预载 BKG 公开星历并做强星聚焦，坐标不打印不落盘；C++ 本地解算数学库 `zz930_gnss_local.hpp` 当时曾离线整理（后因离线真值测试未通过、为保持 `main` 只含已验证代码而未收录进发布仓库），**手机端独立接入尚未完成验证，不是已上线的独立定位**。§5.4、§8.4 是较早阶段的记录，最终状态以 §9.2、§10.3、§10.4 为准。
 - **其他未变项**：Android Audio HAL / AudioService 仍未持久启用（仅做过已 100% 恢复原状的内核 ALSA 最小验证）；SCP 协处理器传感器栈、MicroSD 挂载实测、相机画质精调等限制仍按 §6 如实保留。GPU DDK ABI、`boot` `p33` / `recovery` `p2` 哈希与红线声明不因本次文档整理而改变；本报告是测试证据，不是一键刷机教程，安全须知以仓库根 README 与本总览为准。
 - **证据补录（不改动报告正文）**：正文 §5.1、§8.3 保留了 50ms→51ms、45ms→45ms 的振动回调实测；本地归档原始结果 `vib_v3_final_result.txt`（2026-12-31）另有 500ms 请求实测 `VIBHAL startPulse dur=500 mag=55704 ok=1` → `VIBHAL timerComplete elapsed=503ms cb=1`（3ms 误差），随后稳压器恢复 `disabled`；`dur=120` 请求为 `elapsed=120ms`。该记录与正文 §5.1 的三重防长震机制一致，特此补录供核对。
 
@@ -41,7 +41,7 @@
 
 **整机原始分区保护**：
 - `recovery` 分区（`mmcblk0p2`）从始至终将 64 MiB SHA-256 保持在 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551`，**从未写入过任何字节**。
-- `boot` 分区（`mmcblk0p33`）当前写入持久 `#930` 相机修复版 `boot` 镜像（`trial930camxsz-ram-boot.img`），64 MiB 完整 SHA-256 为 `df53d8d9d1d78cd6036a6e7d44ec2efc9f80d0df23e71b48571c8c23703a70d1`（ramdisk、tail、cmdline 与原版 `#219` 逐字节一致）。原版 `#219` 镜像备份在电脑 `F:\9a\work\t211-swarm\day930\live930\pre930-original-219.img`（SHA `11f5f65d84e7a3a8b209d19b2f8ebd826126d862bb42faa8a9d18c368acfa62d`）。
+- `boot` 分区（`mmcblk0p33`）当前写入持久 `#930` 相机修复版 `boot` 镜像（`trial930camxsz-ram-boot.img`），64 MiB 完整 SHA-256 为 `df53d8d9d1d78cd6036a6e7d44ec2efc9f80d0df23e71b48571c8c23703a70d1`（ramdisk、tail、cmdline 与原版 `#219` 逐字节一致）。原版 `#219` 镜像备份在电脑 `<WORK>/t211-swarm\day930\live930\pre930-original-219.img`（SHA `11f5f65d84e7a3a8b209d19b2f8ebd826126d862bb42faa8a9d18c368acfa62d`）。
 
 ---
 
@@ -118,7 +118,7 @@
 
 ### 4.4 用户态 libcamera HAL 的 4 处关键修复与 3A 适配
 
-相机库全部来自本地 `F:\9a\work\t211-swarm\camera-align\libcamera-src` 增量编译（命令 `wsl -d AOSP13-Build -u root -e bash .../libcamera-work/build_libcamera.sh core|ipa|hal`），不改 `system.img`、不换 VNDK：
+相机库全部来自本地 `<WORK>/t211-swarm\camera-align\libcamera-src` 增量编译（命令 `wsl -d AOSP13-Build -u root -e bash .../libcamera-work/build_libcamera.sh core|ipa|hal`），不改 `system.img`、不换 VNDK：
 
 1. **`camera_device.cpp` fd 双重关闭**：`buf.fd(i)` 返回原始 fd 时用 `SharedFD fd{ rawFd }` 包装会误触发直接关闭未 dup 的原 fd（内核 buffer fd 被提前关掉导致后续 mapping 失效），改为正确的 dup 持有语义。
 2. **`debayer_cpu.cpp` 错误路径卡死防护**：CPU 解拜耳 `mmap` 失败分支原代码不通知 pipeline，导致 buffer 状态机断言；补齐 `outputBufferReady`/`inputBufferReady` 通知。
@@ -222,7 +222,7 @@
    - `camera_hal.yaml` 中 `rotation: 90` 是按 Redmi 9A 常规后摄安装方向填入的默认值（文件中已注明未在设备上做视觉确认），画面方向以用户肉眼最终确认为准。
 7. **GPS 定位坐标 fix（系统框架与星况已打通并持久化，坐标解算受室内信号强度限制）**：
    - 自 §9.2 起，`gps_drv.ko`、`zz930-gps-service`（AIDL `IGnss/default`）、feature XML、`zz930-gps-bridge` 均已持久化并接入原生 `LocationManager`（详见 §9.2 与 §10.3）。
-   - 实测已做到最多 **6 颗卫星同时 `state=0x40` 锁定、11 颗同时跟踪**、`GnssStatus` 星况实时回调 `used=3` 及 Android 系统 CN0 KPI 累计数百条；但室内深处信号 C/N0 仅 **20–28 dB-Hz**（户外通常 40+），50bps 导航电文帧同步在弱信号下误码率高，≥3–4 颗同时持续帧同步的窗口在室内未能稳定满足，故坚持零假定位注入、`last location` 保持 `null` 而未伪造坐标。PC 工具 `userspace/gnss/gnss_live_agps_feed.py --seconds 360` 预载 BKG 公开广播星历并启用强星聚焦/仰角辅助，坐标不打印、不落盘，设计用途是把真实解算出的定位经 HAL 送入 `LocationManager`；但本次仅有室内实测（`real_fixes=0`、`last location=null`），窗边/户外定位效果与手机端独立接入均尚未完成验证。C++ 本地解算数学库 `userspace/hal/gnss/zz930_gnss_local.hpp` 已随源码整理，手机端独立接入尚未验证，不能写成已上线的独立定位。
+   - 实测已做到最多 **6 颗卫星同时 `state=0x40` 锁定、11 颗同时跟踪**、`GnssStatus` 星况实时回调 `used=3` 及 Android 系统 CN0 KPI 累计数百条；但室内深处信号 C/N0 仅 **20–28 dB-Hz**（户外通常 40+），50bps 导航电文帧同步在弱信号下误码率高，≥3–4 颗同时持续帧同步的窗口在室内未能稳定满足，故坚持零假定位注入、`last location` 保持 `null` 而未伪造坐标。PC 工具 `userspace/gnss/gnss_live_agps_feed.py --seconds 360` 预载 BKG 公开广播星历并启用强星聚焦/仰角辅助，坐标不打印、不落盘，设计用途是把真实解算出的定位经 HAL 送入 `LocationManager`；但本次仅有室内实测（`real_fixes=0`、`last location=null`），窗边/户外定位效果与手机端独立接入均尚未完成验证。C++ 本地解算数学库 `zz930_gnss_local.hpp` 当时曾离线整理（后因离线真值测试未通过、为保持 `main` 只含已验证代码而未收录进发布仓库），手机端独立接入尚未验证，不能写成已上线的独立定位。
 8. **NFC、陀螺罗盘等其他项目**：本机 4.19 配置与 DT 中未见独立 NFC 控制器配置，未列为差异项。
 
 ---
@@ -259,10 +259,12 @@
 
 ### 7.3 一键回滚与一致性核验工具（已同步最新快照，实测闭环通过）
 
-为方便操作并避免命令行引号问题，已在电脑上提供三个干净脚本（全部位于 `F:\9a\work\t211-swarm\day930\live930\tools\`）：
+> **历史快照说明（2026-12-31 现场记录，请勿直接照本小节旧本地路径或旧快照步骤执行）**：本节记录的是测试当时桌面工作目录中旧版脚本（依赖本地 `camhal-state.json` 快照）的实测情况。当前仓库正式工具位于 `tools/persist930/` 与 `userspace/hal/camera/`：`rollback_all.py` 已升级为**默认先回滚相机层再回滚基础层**（优先读 `p41` 上的 `/data/vendor/cam930_backup/manifest.tsv`，无 manifest 时按已知相机 drop-in 清单与 `pre_lists` 移除相机文件），无需 `camhal-state.json` 即可完整回到 `#219`。下文中的个人本地目录前缀已统一脱敏为 `<WORK>/`。
+
+为方便操作并避免命令行引号问题，已在电脑上提供三个干净脚本（全部位于 `<WORK>/t211-swarm\day930\live930\tools\`）：
 
 1. **`rollback_all.py`（一键完整回滚到原版 `#219`）**
-   - 运行命令：`python F:\9a\work\t211-swarm\day930\live930\tools\rollback_all.py`（加 `--boot-android` 参数可在回滚后自动开机进原版 `#219` Android）。
+   - 运行命令：`python <WORK>/t211-swarm\day930\live930\tools\rollback_all.py`（加 `--boot-android` 参数可在回滚后自动开机进原版 `#219` Android）。
    - 内部严格按正确嵌套顺序自动执行：
      1) 在 Android 内执行 `pm uninstall com.dandelion.liveview` 干净卸载自启应用（让 PackageManager 自动清理 `packages.xml` 与 app 数据）；
      2) 通过持久 `zz930-reboot-recovery` 优雅进入 `r48` Recovery（不在 Android 里用 `reboot recovery`）；
@@ -271,7 +273,7 @@
    - 注意：如果只想回滚部分组件，不要单独混序调用两个 rollback——两套快照是按 `persist_device` 先、`camhal` 后的顺序嵌套的，直接跑 `rollback_all.py` 最稳妥。
 
 2. **`verify_persist.py`（只读核对现场持久文件与电脑记录是否一致）**
-   - 运行命令：`python F:\9a\work\t211-swarm\day930\live930\tools\verify_persist.py`（只读 `sha256sum`，不修改任何文件）。
+   - 运行命令：`python <WORK>/t211-swarm\day930\live930\tools\verify_persist.py`（只读 `sha256sum`，不修改任何文件）。
    - 12:19 刚实测结果：`boot` SHA `df53d8d9...` OK，`recovery` SHA `4d39e59f...` OK，**48 个持久化文件全部 SHA 精确匹配、0 差异**。
 
 3. **日常重启命令（在持久 `#930` Android 内）**
@@ -287,7 +289,7 @@
 - **分区安全**：全程未写 `recovery`（`mmcblk0p2`）、`preloader`、`lk`、`tee`；`recovery` 分区 SHA-256 多次抽样始终为 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551`。`boot`（`mmcblk0p33`）每次写入均做 64 MiB 完整回读 SHA-256 校验。
 - **不卸载 WMT**：全程从未对 `wmt_drv` 执行 `rmmod`；Wi-Fi/蓝牙关闭只写 `/dev/wmtWifi` 或通过标准 mgmt 接口关闭射频电源。
 - **GPU ABI 不动**：`#930` 内核保持 `LOCKDEP`/`SMP`/`PREEMPT`/`MODULE_UNLOAD` 和 `LOCALVERSION=-userxd`，`.config` 文件 SHA-256 始终为 `b982a03b1b61c85c2d51ca4f9f0d8a5eef8059a5572c6eda5db69467b0068282`（与基线完全一致），所有外部 `.ko` 的 `vermagic` 均为 `7.3.8-userxd+ SMP preempt mod_unload aarch64`。
-- **仓库与归档纪律**：未执行任何 `git commit`/`git push`；未改动冻结归档 `DELIVERY_SHA256SUMS.txt`；未触碰 `F:\9a\work\github-publish\dandelion-219` 脏树；未修改任何 WSL 发行版配置文件（只用 `wsl -d Ubuntu-24.04` 和 `wsl -d AOSP13-Build` 执行构建命令）；AOSP 侧只做增量模块编译，从未执行 `systemimage` 或改动已封存 `system.img`。
+- **仓库与归档纪律**：未执行任何 `git commit`/`git push`；未改动冻结归档 `DELIVERY_SHA256SUMS.txt`；未触碰 `<WORK>/github-publish\dandelion-219` 脏树；未修改任何 WSL 发行版配置文件（只用 `wsl -d Ubuntu-24.04` 和 `wsl -d AOSP13-Build` 执行构建命令）；AOSP 侧只做增量模块编译，从未执行 `systemimage` 或改动已封存 `system.img`。
 - **隐私与红线边界**：
   - 相机测试全程**未保存或外传任何一张图像**：内核调试工具在机器码层面验证不含像素 `read`/`mmap` 系统调用；用户态 `LiveView` 只在内存里校验 JPEG 魔数与宽高即释放，`/sdcard/DCIM` 为空。没有任何 `screencap` 相机取景截图用于外传图像数据。
   - **录音权限零授予**：`LiveView` 源码不声明 `RECORD_AUDIO` 权限，系统 `appops` 为 `deny`。
@@ -334,12 +336,12 @@
 
 ### 8.4 交付工具集与 GNSS 45 秒真星锁定实测
 
-在 `F:\9a\work\t211-swarm\day930\live930\tools\` 目录下交付三个经过实测的 PC 端工具脚本（全部纯 Python 标准库，在 Windows Python 下直接运行）：
+在 `<WORK>/t211-swarm\day930\live930\tools\` 目录下交付三个经过实测的 PC 端工具脚本（全部纯 Python 标准库，在 Windows Python 下直接运行）：
 
 1. `verify_persist.py`：只读核对手机 `/vendor` 上 48 个持久文件与电脑源文件 SHA-256 及 `boot`/`recovery` 分区 SHA（12:19 实测 **48/48 全匹配、0 差异**，退出码 0）。
 2. `rollback_all.py`：一键完整回滚到原版 `#219`（自动卸载 `LiveView` → 优雅进 Recovery → 按 `camhal` 再 `persist_device` 的嵌套顺序回滚 → 恢复 `#219` `boot` 并 64 MiB 逐字节验证；加 `--boot-android` 可在回滚后自动开机进原版 Android）。已通过 Python 语法编译检查，内部调用的两个官方回滚函数均已在前述闭环中真机验证通过。
 3. `gnss_tcp_client.py`：一键 GNSS 开源测试客户端（直接驱动已持久安装在手机上的 `/vendor/bin/zz930-gps-bridge`，**不需要往 `/data/local/tmp` 推任何文件**）：
-   - 运行命令示例：`python F:\9a\work\t211-swarm\day930\live930\tools\gnss_tcp_client.py --seconds 60`（建议到户外开阔处运行）。
+   - 运行命令示例：`python <WORK>/t211-swarm\day930\live930\tools\gnss_tcp_client.py --seconds 60`（建议到户外开阔处运行）。
    - 隐私与安全设计：全程隐藏并丢弃 `ogps` 打印的坐标输出，只在电脑写入帧统计、C/N0、锁定数（`coordinates_saved: false`）；测后自动关闭 TCP socket 触发驱动 `close` → WMT 给 GPS 射频下电，自动移除 `adb forward`，并核验桥进程已退出。
    - **12:40–12:42 真机验收结果**：
      - 8 秒试跑：固件 49 片 63,882B 秒级烧录核启动成功，8 个周期测量帧 `FE29` 31 个、`bad_crc=0`，测得峰值 C/N0 **28 dB-Hz**，工具自动清理干净（`BRIDGE_EXITED_CLEAN` + `WMT turn off GPS OK!`）。
@@ -347,7 +349,7 @@
 
 ### 8.5 源码改动补丁归档（便于审查与重放，均未执行 git commit）
 
-以下补丁均保存在 `F:\9a\work\t211-swarm\day930\live930\persist\` 目录下（纯 LF、标准 unified diff）：
+以下补丁均保存在 `<WORK>/t211-swarm\day930\live930\persist\` 目录下（纯 LF、标准 unified diff）：
 1. `libcamera-local-changes.patch`（13,342 字节）：`libcamera-src` 中全部 12 个源文件的修改（排除了仅符号链接元数据不同的 `LICENSES/GPL-2.0+.txt`），含 `camera_device.cpp`（`SharedFD` fd `dup` 双关闭修复）、`camera_stream.cpp`（JPEG 输出缓冲像素格式判定）、`camera3_hal.cpp` 与 `camera_capabilities.cpp`（手电筒 `sy7803:torch` 和回调）、`camera_sensor_helper.cpp`（`hi1337` 线性增益 1–16x 公式）、`simple.cpp` / `agc.cpp` / `debayer_cpu.cpp` 等 `MTISP` 格式管线支持。
 2. `kernel-dts-csi1-changes.patch`：`mt6765-redmi-dandelion.dts` 相对 `before-csi1` 备份的完整 51 行 diff（新增 `mipi-csi1@11c12000` PHY 节点、`seninf` `phys`/`phy-names` 加入 `csi1`、endpoint 从 `port@0` 移至 `port@1` 等）。
 3. `kernel-camsv-xsize-and-cleanup.patch`：`mtk_camsv_mt6765.c` 相对带 `lab` 参数实验备份的 diff，展示清理全部实验参数恢复生产路径及核心一行修复 `u32 l_crop = 0, l_xsize = (w * fmtinfo->w_factor) - 1U, l_ysize = h - 1U;`（即 IMGO `XSIZE` 写像素宽度减一 `2103`，与 4.19 原厂反汇编完全一致）。
@@ -452,7 +454,7 @@
 - **现象与根因**：多次热重启后出现“Windows 设备管理器/USB PnP 显示 `Android Composite ADB Interface` 状态 `OK`、COM35/COM36 串口都在、COM35 串口实时日志显示手机已 `sys.boot_completed=1`，但 `adb devices` 为空”的假死。
   - 用 `ADB_TRACE=usb` 抓包确认：只要干净杀掉所有 `adb.exe` 并重启 `adb start-server`，新 server 立刻成功枚举 `\\?\USB#VID_1D6B&PID_0104&MI_04...` 并在 1ms 内完成 ADB banner 握手上线 `<DEVICE_SERIAL> device`。根因是 `t208-adb.sh` 在 `sys.boot_completed=1` 时重绑 USB UDC，旧 `adb` server 的 USB 传输端点句柄处于陈旧状态而不再重扫。
   - COM35 内核控制台也可用纯 Win32 `ctypes` 读取（注意必须把 `kernel32.CreateFileW.restype` 设为 `c_void_p`/`HANDLE`，否则 64 位句柄 `-1` 与 `wintypes.HANDLE(-1).value` 的无符号 `0xFFFFFFFFFFFFFFFF` 比较不相等，导致误判句柄有效）。
-- **持久工具**：新增 `F:\9a\work\t211-swarm\day930\live930\tools\robust_adb_reboot.py`（纯新增工具，不在 `P_DROPINS` 中、不影响回滚）：
+- **持久工具**：新增 `<WORK>/t211-swarm\day930\live930\tools\robust_adb_reboot.py`（纯新增工具，不在 `P_DROPINS` 中、不影响回滚）：
   - `--wait-only`：若 30 秒未见 `adb` 设备自动重启主机 `adb` 服务；检测到 `sys.boot_completed=1` 后等 6 秒让 `t208-adb.sh` UDC 重绑完成，再主动重启一次 `adb` server 做干净握手。
   - `--reboot-android`：先调持久脚本 `/vendor/bin/zz930-reboot-android` 优雅热重启（自带 `sync`），再执行上述 `--wait-only` 健壮等待。
   - 已在 SPI0 两轮测试中实测两次均在 **106.0s / 106.1s** 稳定上线并返回正确内核版本。
@@ -461,8 +463,8 @@
 ### 10.3 GNSS 长会话“第 240 秒必停”根因定案与持久 900 秒桥修复
 
 - **现象**：两次独立的 360 秒 GNSS 会话均出现完全相同的诡异现象——测量周期 `epochs` 在**整第 240 秒**停止增长，连芯片 1Hz 周期帧也不再到达；用 `multiprocessing` `spawn` 真子进程隔离 `batch_poll` 批解算后依然精确停在 240 秒，彻底排除 PC 端解算器阻塞。
-- **根因**：手机端 TCP↔`/dev/stpgps` 桥程序源码 `F:\9a\work\t211-swarm\camera-align\gnss_bridge\gps_bridge.c:129` 有一条硬编码会话寿命限制 `if (now_ms() - t_start > 240000UL) break;`——客户端连上满 240.000 秒时桥会**主动关闭 `/dev/stpgps` 并退出**（触发 `WMT turn off GPS OK!` 给 GPS 下电），因此之前所有测试的数据链路都在第 240 秒被我们自己切断。
-- **修复并持久化**：将上限改为 `900000UL`（15 分钟，TCP 断开仍立即 `close` 自动下电的安全机制原样保留），重新交叉编译并部署到手机 `/vendor/bin/zz930-gps-bridge` 及持久源 `F:\9a\work\t211-swarm\day930\live930\persist\zz930-gps-bridge`，SHA-256 为 **`f360f0ac386a8199d23cec4e4a74959bacfd55fd50c1b27e6d301606a6fa8aaf`**。升级后多轮 240s / 360s 会话均**满周期完整跑完（`epochs=240/240`、`360/360`）**。
+- **根因**：手机端 TCP↔`/dev/stpgps` 桥程序源码 `<WORK>/t211-swarm\camera-align\gnss_bridge\gps_bridge.c:129` 有一条硬编码会话寿命限制 `if (now_ms() - t_start > 240000UL) break;`——客户端连上满 240.000 秒时桥会**主动关闭 `/dev/stpgps` 并退出**（触发 `WMT turn off GPS OK!` 给 GPS 下电），因此之前所有测试的数据链路都在第 240 秒被我们自己切断。
+- **修复并持久化**：将上限改为 `900000UL`（15 分钟，TCP 断开仍立即 `close` 自动下电的安全机制原样保留），重新交叉编译并部署到手机 `/vendor/bin/zz930-gps-bridge` 及持久源 `<WORK>/t211-swarm\day930\live930\persist\zz930-gps-bridge`，SHA-256 为 **`f360f0ac386a8199d23cec4e4a74959bacfd55fd50c1b27e6d301606a6fa8aaf`**。升级后多轮 240s / 360s 会话均**满周期完整跑完（`epochs=240/240`、`360/360`）**。
 
 ### 10.4 GNSS 预载星历/搜索策略/离线回放攻关、指纹物理关闭及全系统终验
 
@@ -471,9 +473,9 @@
 - 结论：这台国行红米 9A 主板**物理未贴装 Goodix 指纹模组**（4.19 DT `goodix-fp` 为多 SKU 共用节点），原厂 4.19 驱动在此板上同样无法通过 ChipID 校验。此项非软件缺失，正式关闭；结合用户明确确认“这台设备没有红外，也没有指纹”，发布分支不启用指纹 HAL/驱动，也不将其列为待恢复功能。
 
 #### B. GNSS 预载广播星历与工具链完善
-- **公开广播星历下载打通**：`https://igs.bkg.bund.de` SSL 握手超时，改用**普通 HTTP `http://igs.bkg.bund.de/root_ftp/IGS/BRDC/<year>/<doy>/`** 成功下载当日 `BRDC00WRD_S_20263650000_01D_MN.rnx.gz`（370,438 字节，32 颗 GPS + 27 颗 GLONASS 星历有效），本地路径 `F:\9a\work\t211-swarm\camera-align\brdc_today.rnx.gz`。工具已内置自动下载与本地缓存（`--brdc` 可指定本地路径）。
+- **公开广播星历下载打通**：`https://igs.bkg.bund.de` SSL 握手超时，改用**普通 HTTP `http://igs.bkg.bund.de/root_ftp/IGS/BRDC/<year>/<doy>/`** 成功下载当日 `BRDC00WRD_S_20263650000_01D_MN.rnx.gz`（370,438 字节，32 颗 GPS + 27 颗 GLONASS 星历有效），本地路径 `<WORK>/t211-swarm\camera-align\brdc_today.rnx.gz`。工具已内置自动下载与本地缓存（`--brdc` 可指定本地路径）。
 - **工具改进（均持久保存于 PC，坐标不打印、不落盘、不做假定位注入）**：
-  - 主工具：`F:\9a\work\t211-swarm\day930\live930\tools\gnss_live_agps_feed.py`（默认 `cold_focus` 模式，支持 `cold_ranked` 与 `assisted` 对照）：
+  - 主工具：`<WORK>/t211-swarm\day930\live930\tools\gnss_live_agps_feed.py`（默认 `cold_focus` 模式，支持 `cold_ranked` 与 `assisted` 对照）：
     - 预载 32 颗 GPS 广播星历进 `d.nav`（卫星一锁到 `state=0x40` 立即可用轨道，无需从天空花数分钟解电文）；
     - `cold_focus` 把盲搜池从 24 颗收缩到 **≤12 颗动态强星聚焦池**（当前锁定星置顶 → 历史多次锁定或多次 `0x20+` 拉入的强候选常驻前排高频重访 → 按粗位置仰角排序补新星），让芯片对强信号候选的驻留/重访密度提升一倍；
     - 修复 `ogps` 原生 `tail()` 把 `FE03 sub 1` 长度字节写死为 `0x2E`（46 字节）而列表最多 24 颗（48 字节）的硬编码不一致问题（自定义精确 `tail` 按 `2*len` 写长度，其余 housekeeping 命令与原生完全一致）；
@@ -489,7 +491,7 @@
   - `cold_focus` 360 秒整轮实测结果（15:34 完成）：360/360 周期、1535 帧 `FE29` **0 CRC 错**、峰值 C/N0 **28.0 dB-Hz**、峰值同时跟踪 5 颗、向 HAL 发送 749 条 `SV` 星况上报、Android KPI `Number of CN0 reports: 772`；该轮室内未凑齐 ≥3 颗同锁（`cons_tested=0`），**`real_fixes=0`、`last location=null`（坚持零假定位）**。测后 GPS 自动下电 `WMT turn off GPS OK!`、桥进程干净退出、LiveView 自动恢复 `live_fps_30` 预览。
 - **用户在窗边/户外一键使用方式**：
   - 将手机放在**窗边或户外开阔处**，在电脑上执行：
-    `python -u F:\9a\work\t211-swarm\day930\live930\tools\gnss_live_agps_feed.py --seconds 360`
+    `python -u <WORK>/t211-swarm\day930\live930\tools\gnss_live_agps_feed.py --seconds 360`
   - 工具会自动检查/加载 `gps_drv.ko`、推起回环 TCP 桥、下载/复用今日公开星历、启动 `LiveView` 的真实 GPS 订阅并把真实解算出的定位送入系统 `LocationManager`（所有能请求定位的 App 都会自动收到标准位置回调）；测完自动关桥给 GPS 下电并恢复相机预览。
 
 #### D. 15:36–15:38 全系统持久终验与临时文件清理（全绿）

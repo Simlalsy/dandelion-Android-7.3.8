@@ -29,7 +29,7 @@
 | 主摄 hi1337 | **已持久** | 内核 `hi1337` + CSI1→SENINF3 修正 + CAMSV `IMGO_XSIZE` 修复 + 纯开源 `libcamera` simple pipeline / CPU `ipa_soft_simple` 3A。稳定 30fps 预览、1280×960 与 2096×1560 JPEG；20 分钟 soak 35,808 帧、10 分钟 29.69fps，均 `errors=0 recover=0`；`LiveView` 开机预授非音频权限（功耗治理后不自动拉起预览、不强制常亮屏），手动打开后 30fps、退后台释放相机、回前台自动恢复。 |
 | 手电筒/闪光灯 | **已持久** | libcamera HAL `set_torch_mode` 写 `/sys/class/leds/sy7803:torch/brightness`（GPIO150），通过 `torch_mode_status_change` 回报；`CameraService` 报 `Has a flash unit: true`，亮灭回调与状态一致。 |
 | GNSS 芯片与框架星况 | **已持久；坐标 fix 未解出** | `gps_drv.ko` 首次上机即启动成功：固件 49 片全 ACK，启动命令后 11ms 收到 `FE42`；框架 AIDL `IGnss/default` v2 经由原生 `LocationManager` 与 `GnssStatus` 上报。最佳会话 6 颗同时 `state=0x40` 锁定、11 颗跟踪、`used=3`、系统 KPI 772 条 CN0 报告。室内 C/N0 仅 20–28 dB-Hz，未得到真实坐标：`real_fixes=0`、`last location=null`，坚持零假定位注入。 |
-| GNSS 主机解算工具 | 源码已整理；**未在手机端独立验证** | `userspace/gnss/gnss_live_agps_feed.py` 预载 BKG 公开广播星历并做强星聚焦，坐标不打印不落盘；C++ 数学库 `userspace/hal/gnss/zz930_gnss_local.hpp` 已随源码整理，但尚未完成手机端独立接入验证，不是已上线的独立定位。 |
+| GNSS 主机解算工具 | 源码已整理；**未在手机端独立验证** | `userspace/gnss/gnss_live_agps_feed.py` 预载 BKG 公开广播星历并做强星聚焦，坐标不打印不落盘；本地 C++ 数学库 `zz930_gnss_local.hpp` 因离线真值验证未通过、为保持 `main` 只含已验证代码而未收录进发布仓库，手机端独立定位亦未上线。 |
 | 正常热重启 | **已持久** | `dandelion_normal_reboot.ko` 调 `kernel_restart()` 并写 PMIC RTC 正常重启标志，`ro.boot.bootreason=reboot`；热重启约 95–98 秒直接回 Android，闭环重装后实测 92.1 秒，不落 Recovery。 |
 | GPU（闭源 PowerVR DDK） | ABI 兼容，正常共存 | `pvrsrvkm` + `pvr7_compat` 在 `#930` 上 `rc=0` 加载，图形显示正常；闭源模块不入库。 |
 | **红外发射（IR）** | **硬件不存在 / 已移除** | 本机物理没有红外发射器（无 IR LED）。早期仅在 PWM GPIO90 验证过 `/dev/lirc0` 波形与临时 `IConsumerIr` HAL 写入，不能发射红外光。发布分支已移除红外 HAL、feature、设备树 `pwm-ir-tx` 节点及 `LiveView` 红外按钮/`TRANSMIT_IR`，不计入可用功能。 |
@@ -102,11 +102,11 @@
 | `userspace/hal/vibrator/` | 振动 AIDL `IVibrator/default`：`VibratorFf.cpp`、自测与 `.rc`/VINTF；驱动 `regulator-haptic` `FF_RUMBLE`。 |
 | `userspace/hal/wifi/` | 开源 Wi-Fi HAL 适配补丁（`d9a-219-fw.patch`、`dandelion-gen4m.patch`、`wmt-power.patch`）、`wpa_supplicant` 配置与启动片段。 |
 | `userspace/hal/bt-btlinux/` | 加固版 AOSP `btlinux` HIDL 1.1 源码/补丁（`bt_data.cpp`、`btlinux_data.inc` 等）、构建与验证脚本；真硬件替代 `.sim`。 |
-| `userspace/hal/gnss/` | GNSS 框架 AIDL `IGnss/default` v2 服务 `zz930_gnss.cpp`、C++ 本地解算数学库 `zz930_gnss_local.hpp`、自测、构建与启动/VINTF；真实 `LOC` 校验后投递 `gnssLocationCb`，零假注入。 |
-| `userspace/apps/liveview/` | `LiveView`（`com.dandelion.liveview`）源码：仅申请 `CAMERA`、`VIBRATE`、`ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`；4 个按钮为拍照/手电筒/振动/切分辨率，无 `RECORD_AUDIO`、无红外按钮与 `TRANSMIT_IR`。 |
-| `userspace/gnss/` | PC 主机 GNSS 工具 `gnss_live_agps_feed.py`、`gnss_live_feed.py`、`gnss_tcp_client.py` 与设备端桥源码 `gps_bridge.c`（900s 会话上限）。 |
-| `tools/persist930/` | 持久化/核验/回滚工具：`persist_device.py`、`rollback_all.py`、`verify_persist.py`、`camhal_layer.py`（可选相机层回滚）、`adb_session.py`、`robust_adb_reboot.py`、`persist_files/`（文本持久文件源）。 |
-| `Documentation/dandelion/` | 本总览与 `alignment-930-test-report.md`（完整证据、哈希、性能数据与历史修订说明）。 |
+| `userspace/hal/gnss/` | GNSS 框架 AIDL `IGnss/default` v2 服务源码 `zz930_gnss.cpp` 与持久配置 `zz930-gnss.rc`、`zz930-gnss.xml`、`android.hardware.location.gps.xml`；接收回环口真实 `LOC` 后投递 `gnssLocationCb` 并周期上报星况，绝不假注入位置（坐标解算由 `userspace/gnss/` PC 端开源工具完成）。 |
+| `userspace/apps/liveview/` | `LiveView`（`com.dandelion.liveview`）源码：仅申请 `CAMERA`、`VIBRATE`、`ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`（`RECORD_AUDIO` 保持 `deny`、无红外权限）；固定 `content-desc` 按钮 `btn_shutter`/`btn_torch`/`btn_flash`/`btn_zoom`/`btn_res`/`btn_vib`，有对焦马达时显示 `btn_focus`、双摄时显示 `btn_switch_camera`；支持 `--ez gnss_test true` 不打开相机的前台 GNSS 订阅测试模式。 |
+| `userspace/gnss/` | PC 主机 GNSS 工具：`gnss_live_gnss_only.py`（推荐，前台 `gnss_test` 订阅、多求解器交叉验证、结束绝不重拉相机而是熄屏下电）、`gnss_live_agps_feed.py`、`gnss_live_feed.py`、`gnss_tcp_client.py`、固件哈希提取工具 `extract_gps_fw.py`、自测试 `test_gnss_tools.py`，以及设备端桥源码 `gps_bridge.c`（900 s 会话上限）。 |
+| `tools/persist930/` | 持久化/核验/回滚工具：`persist_device.py`、`rollback_all.py`（先回滚相机层再回滚基础层）、`verify_persist.py`、`camhal_layer.py`（相机层回滚，支持 `p41` manifest 与已知 drop-in 精准回滚）、`adb_session.py`、`robust_adb_reboot.py`、`persist_files/`（文本持久文件源）。 |
+| `Documentation/dandelion/` | 本总览、专项报告（`camera-4p19-alignment.md`、`front-camera-gc5035-alignment.md`、`power-charging-4p19-alignment.md`、`gnss-alignment.md`）以及 `alignment-930-test-report.md`（原始测试证据与历史修订快照）。 |
 
 ## 5. 构建、部署与回滚安全须知
 
@@ -138,11 +138,11 @@ python3 scripts/dandelion/verify_boot.py <输出boot.img> --baseline <基线boot
 
 ### 5.3 `verify_persist.py` 与回滚顺序
 
-- **只读核验**：`tools/persist930/verify_persist.py` 只对设备执行 `sha256sum`，核验持久文件及 `boot`（`p33`）/`recovery`（`p2`）哈希，不写任何文件。基础层由 `persist_device.py` 管理 38 个新增文件；若同时提供本机 `camhal-state.json`，则追加 13 个 libcamera drop-in 校验，共 **51 个持久文件**。未提供相机状态快照或传 `--skip-camera` 时只核验基础层并明确提示跳过相机层，不代表基础层缺失。
+- **只读核验**：`tools/persist930/verify_persist.py` 只对设备执行 `sha256sum`，核验基础持久层文件（`persist_device.py` 管理 38 个新增文件）及 `boot`（`p33`）/`recovery`（`p2`）哈希，不写任何文件。若另存了历史 `camhal-state.json` 快照则追加其中记录的相机文件校验；不提供快照或传 `--skip-camera` 时只核验基础层（当前相机层的精确文件 SHA-256 清单与核验见 `userspace/hal/camera/README.md`）。
 - **历史快照口径**：报告中的 `48/48`（12:19）、`55/55`（13:57、15:38）是原始测试现场实测，55 个中含 4 个后已移除的旧 IR 实验文件；发布分支为 51 个（38 基础 + 13 相机），不要用带 IR 的旧快照要求发布分支 55/55。
-- **正向安装（原测试流程）**：在 `r48` Recovery 中先 `persist_device.apply_persist()` 部署基础持久层，再安装独立管理的 libcamera 相机 drop-in；两套快照按此先后嵌套。发布仓库只含开源源码/补丁/文本持久文件源与工具，不附带相机预编译二进制、`camhal-state.json`、`persist-state.json` 等机器本机运行态文件或分区镜像。
-- **完整回滚入口**：`tools/persist930/rollback_all.py` 按嵌套逆序执行——① Android 内 `pm uninstall com.dandelion.liveview`；② `zz930-reboot-recovery` 进入 Recovery；③ 若找到本地 `camhal-state.json`，调用 `camhal_layer.rollback()` 删除记录在案的相机 drop-in 文件及新建空目录、核对受保护哈希与安装前目录列表；④ `persist_device.rollback()` 恢复原 `libwifi-hal.so` 与 `.sim.rc`、删除新增基础组件、核对目录列表/受保护文件 SHA 后刷回原版 `#219` `boot`，64 MiB 回读比对并核对 `recovery` SHA 未变；⑤ 可选 `--boot-android` 开机进原版。原测试该闭环 Stage 1–8 全部通过。
-- **重要**：相机层是独立可选层。没有有效 `camhal-state.json` 时 `rollback_all.py` 会打印提示并跳过相机层，只回滚基础层，不会凭空删除未知相机文件；要完整回到原版 `#219`，必须确保本机有对应相机状态快照，或另行按相机层流程处理。`--skip-camera` 可显式只回滚基础层；`--camhal-state PATH` 可指定快照。不要把两层 rollback 拆分乱序调用，直接跑完整入口最稳妥。
+- **正向安装**：在 `r48` Recovery 中用 `persist_device.apply_persist()` 部署基础持久层后，进入 Android 用 `userspace/hal/camera/install_device.sh` 安装 libcamera 相机用户态与前摄模块。`install_device.sh` 首次安装会把旧文件备份到持久私有目录 `/data/vendor/cam930_backup`（`0700`）并写 `manifest.tsv`（记录每个文件安装前是否存在）与 `created_dirs.txt`。发布仓库只含源码/补丁/配置与脚本，不附带预编译 `.so`/`.ko` 二进制、`persist-state.json` 等机器运行态文件或分区镜像。
+- **完整回滚入口**：`tools/persist930/rollback_all.py` 自动按“先相机层、后基础层”执行——① Android 内 `pm uninstall com.dandelion.liveview`；② `zz930-reboot-recovery` 优雅进入 Recovery 并做分区 precheck；③ **先回滚相机层**（Recovery 挂载 `p41` 上 `camhal_layer`：显式指定 `--camhal-state` 时按旧快照回滚；否则优先读取 `p41` 上的 `/data/vendor/cam930_backup/manifest.tsv` 恢复原备份并删除新增文件；若相机是手工部署无 manifest，则调用 `camhal_layer.rollback_known_dropins()` 按已知相机 drop-in 清单精准移除相机文件并结合 `pre_lists` 保护原有库，绝不触碰基础层自有的 `zz930hal-prep.sh`）；④ 执行 `persist_device.rollback()` 恢复 `libwifi-hal.so` 与 `.sim.rc`、删除基础新增项、核对 5 个 `DIR_LISTS` 目录列表与受保护文件 SHA 后刷回 `#219` `boot` 并 64 MiB 回读校验（`recovery` `p2` 从不写入）；⑤ 可选 `--boot-android` 进入原版 Android。
+- **重要**：不要跳过相机层直接单独调用 `persist_device.rollback()`。如果 `/vendor/lib/modules-930/` 里残留相机层的 `gc5035.ko`，基础层 `rmdir vendor/lib/modules-930` 会因目录非空报错退出；如果 `/vendor/etc/init` 里残留 `dandelion-camera.rc`，目录列表比对也不匹配——两者都会让基础层在改了一半 `p41` 后中止。当前 `rollback_all.py` 默认先处理相机层正是为了消除这一断层；`--skip-camera` 仅供明确确认无相机残留的高级场景使用。
 
 ### 5.4 从旧 IR 实验快照升级的注意
 

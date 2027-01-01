@@ -200,7 +200,7 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - **本模组 `unitGain` 锚定法（可复用，不重复造轮子）**：
   - 先装无 locus 的基线 YAML（只带 G1 已验证的 AE 参数与 `blackLevel`），在已补上 `ColourGains` 上报的 HAL 上从 App `A3_META` 读取 IPA 在本场景真实收敛增益：`awb_r ≈ 1.2538`、`awb_b ≈ 1.0646`（等价原始线性响应比 `R:G:B ≈ 0.80:1:0.94`）。
   - `awb.cpp` 内部将 locus 存为 `log(r * unitR)` 与 `log(b * unitB)`，因此取 `unitR = 1 / 1.2538 * norm ≈ 0.61079505`、`unitB = 1.2538 * 1.0646` 的反比标定系数（精确值 `unitGain.r=0.6107950523, unitGain.b=0.7015124839`），使 6500K（D65）locus 点的等效增益与本模组在该照明下的实测中性增益对齐；并设 `darkCt: 6500`（让未收敛时的初始/兜底点落在 D65 中性感光区，避开 4000K 荧光灯段的未收敛跳变）与 `band: 0.20`（允许灰区在 locus 两侧 ±0.20 log 带宽内自由跟随场景，超出边界时平滑投影回 locus 轨迹）。
-  - 最终默认 `hi1337.yaml` 保留原厂 G1 AE 参数（`target=0.19607843`、`highlightLevel=0.94117647`、`againMax=16.0`、`againStep=0.0625`）和实测 `blackLevel: 3072`，仅新增上述 `Awb` locus/`unitGain`/`darkCt`/`band`；不含未做真机 A/B 的 CCM 候选（经 10.4 节平滑参数 A/B 优化后 SHA-256 为 `6f2dcef79988fada73917bd3581b4358f27ede95c939994c8b15298bf8ae07ed`（3,567 B；初版 locus 无平滑参数版为 `e3f37bc74537f7b8834a868a89cfe85ef02caa3f42273cebf7ef8a1d8ac46ff2`））。
+  - 最终默认 `hi1337.yaml` 保留原厂 G1 AE 参数（`target=0.19607843`、`highlightLevel=0.94117647`、`againMax=16.0`、`againStep=0.0625`）和实测 `blackLevel: 3072`，仅新增上述 `Awb` locus/`unitGain`/`darkCt`/`band`；不含 CCM 候选（CCM 候选已做真机 A-B-A 测试，因灰区偏色与锐度下降未采纳为默认，详见 10.4 节；最终默认经 10.4 节平滑参数 A/B 优化后 SHA-256 为 `6f2dcef79988fada73917bd3581b4358f27ede95c939994c8b15298bf8ae07ed`（3,567 B；初版 locus 无平滑参数版为 `e3f37bc74537f7b8834a868a89cfe85ef02caa3f42273cebf7ef8a1d8ac46ff2`））。
 
 ### 10.3 真机 A/B/A 交叉验证结果（后摄非人像桌面场景，全程 `mode: cpu`）
 

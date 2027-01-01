@@ -34,7 +34,7 @@
 | GPU（闭源 PowerVR DDK） | ABI 兼容，正常共存 | `pvrsrvkm` + `pvr7_compat` 在 `#930` 上 `rc=0` 加载，图形显示正常；闭源模块不入库。 |
 | **红外发射（IR）** | **硬件不存在 / 已移除** | 本机物理没有红外发射器（无 IR LED）。早期仅在 PWM GPIO90 验证过 `/dev/lirc0` 波形与临时 `IConsumerIr` HAL 写入，不能发射红外光。发布分支已移除红外 HAL、feature、设备树 `pwm-ir-tx` 节点及 `LiveView` 红外按钮/`TRANSMIT_IR`，不计入可用功能。 |
 | **指纹（Goodix）** | **硬件不存在 / 正式关闭** | 本机主板未贴装指纹模组。SPI0 真机按原厂 `gf_spi_tee.c` 复位并读芯片 ID，MISO 全部为 `0xFF` 无从机应答；4.19 DT 的 `goodix-fp` 是多 SKU 共用模板节点。不移植指纹 HAL/私有 TEE 栈，不列为待恢复项。 |
-| 加速度/陀螺仪/光线/距离 | 平台级未移植 | 4.19 走 SCP 协处理器专用总线 + Nanohub（`ACCELHUB`/`ALSPSHUB`/`NANOHUB`/`NANOHUB_MTK_IPI`）。主线无该私有栈；AP 侧 6 条 I2C 只读扫描仅充电器 `0x6b` 应答，`sensorservice` 报 `No Sensors on the device`。 |
+| 加速度/陀螺仪/光线/距离 | 平台级未移植 | 4.19 走 SCP 协处理器专用总线 + Nanohub（`ACCELHUB`/`ALSPSHUB`/`NANOHUB`/`NANOHUB_MTK_IPI`）。主线无该私有栈；AP 侧 6 条 I2C 只读扫描仅充电器 `0x6b` 应答，`sensorservice` 报 `No Sensors on the device`。为避免 `hasSystemFeature` 虚标导致第三方 App 空指针，已用独立 `<unavailable-feature>` XML 取消 `sensor.accelerometer`/`compass` 声明（见 [硬件 Feature 声明对齐报告](hardware-feature-flags-alignment.md)）。 |
 | Android 音频应用层 | **未持久启用** | 仅做过严格最小侵入的内核 ALSA 验证：-50dBFS 级别 40ms 播放、150ms 内存采集非零峰值；50 个 mixer 控件逐项恢复原值（`restored_exact=1`），录音只在内存、不保存，未授予任何 App `RECORD_AUDIO`。Android Audio HAL / AudioService 未持久接入，扬声器响度/通话未测。 |
 | MicroSD | ✅ 已真机自动挂载并验证 | `mmc@11240000` 已 `okay`，卡槽实插 58.6 GiB SDXC 卡（UHS-I SDR104 / 4-bit / 1.8V）；内核已补 4.19 同款 `CONFIG_EXFAT_FS=y`/`NLS_UTF8=y`，配 `/vendor/etc/fstab.redroid` `voldmanaged` 后原生 `vold` 将 exFAT 主分区自动挂载到 `/storage/<UUID>`（FUSE 对 App 可见）。详见 [MicroSD/exFAT 专项报告](microsd-exfat-alignment.md)。 |
 | 相机画质精调 | 可用出图，非专业标定 | 3A 使用开源 `ipa_soft_simple` 通用调谐，未做专业 ISP 标定；`camera_hal.yaml` 的 `rotation: 90` 为默认值，未做屏幕视觉方向确认。 |
@@ -105,7 +105,7 @@
 | `userspace/hal/gnss/` | GNSS 框架 AIDL `IGnss/default` v2 服务源码 `zz930_gnss.cpp` 与持久配置 `zz930-gnss.rc`、`zz930-gnss.xml`、`android.hardware.location.gps.xml`；接收回环口真实 `LOC` 后投递 `gnssLocationCb` 并周期上报星况，绝不假注入位置（坐标解算由 `userspace/gnss/` PC 端开源工具完成）。 |
 | `userspace/apps/liveview/` | `LiveView`（`com.dandelion.liveview`）源码：仅申请 `CAMERA`、`VIBRATE`、`ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`（`RECORD_AUDIO` 保持 `deny`、无红外权限）；固定 `content-desc` 按钮 `btn_shutter`/`btn_torch`/`btn_flash`/`btn_zoom`/`btn_res`/`btn_vib`，有对焦马达时显示 `btn_focus`、双摄时显示 `btn_switch_camera`；支持 `--ez gnss_test true` 不打开相机的前台 GNSS 订阅测试模式。 |
 | `userspace/gnss/` | PC 主机 GNSS 工具：`gnss_live_gnss_only.py`（推荐，前台 `gnss_test` 订阅、多求解器交叉验证、结束绝不重拉相机而是熄屏下电）、`gnss_live_agps_feed.py`、`gnss_live_feed.py`、`gnss_tcp_client.py`、固件哈希提取工具 `extract_gps_fw.py`、自测试 `test_gnss_tools.py`，以及设备端桥源码 `gps_bridge.c`（900 s 会话上限）。 |
-| `tools/persist930/` | 持久化/核验/回滚工具：`persist_device.py`、`rollback_all.py`（先回滚相机层再回滚基础层）、`verify_persist.py`、`camhal_layer.py`（相机层回滚，支持 `p41` manifest 与已知 drop-in 精准回滚）、`hostapd_layer.py`（SoftAP `hostapd` drop-in 回滚前 SHA 核验与清理）、`adb_session.py`、`robust_adb_reboot.py`、`persist_files/`（文本持久文件源）。 |
+| `tools/persist930/` | 持久化/核验/回滚工具：`persist_device.py`、`rollback_all.py`（依次回滚相机层、受管 SD fstab、hostapd drop-in 与硬件 feature XML 后再回滚基础层）、`verify_persist.py`、`camhal_layer.py`（相机层回滚，支持 `p41` manifest 与已知 drop-in 精准回滚）、`hostapd_layer.py`（SoftAP `hostapd` drop-in 回滚前 SHA 核验与清理）、`feature_xml_layer.py`（硬件 feature XML drop-in 回滚前 SHA 核验与清理）、`adb_session.py`、`robust_adb_reboot.py`、`persist_files/`（文本持久文件源）。 |
 | `Documentation/dandelion/` | 本总览、专项报告（`camera-4p19-alignment.md`、`front-camera-gc5035-alignment.md`、`power-charging-4p19-alignment.md`、`gnss-alignment.md`）以及 `alignment-930-test-report.md`（原始测试证据与历史修订快照）。 |
 
 ## 5. 构建、部署与回滚安全须知

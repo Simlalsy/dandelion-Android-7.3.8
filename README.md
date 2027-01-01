@@ -34,23 +34,23 @@
 
 | 模块 | 状态 | 实现方案与真机验证结论 |
 | :--- | :---: | :--- |
-| 屏幕显示与触摸 | ✅ | Novatek NT36525B SPI 触摸、DSI 面板正常；背光经自研 AIDL Lights HAL 接入系统 `Brightness` 联动（设置 `screen_brightness` 可直接驱动背光） |
+| 屏幕显示与触摸 | ✅ | Novatek NT36525B SPI 触摸（10 指 Type-B 多点触控，已补齐 `touchscreen.multitouch`/`distinct`/`jazzhand` feature 声明）、DSI 面板正常；背光经自研 AIDL Lights HAL 接入系统 `Brightness` 联动（设置 `screen_brightness` 可直接驱动背光） |
 | 按键与唤醒 | ✅ | `mt6779-keypad` 音量加减、`mtk-pmic-keys` 电源键；PMIC 8 秒长按硬件复位已对齐 4.19 |
 | 电池与充电 | ✅ | `bq25601` 充电器驱动修复 `has_usb_detect=false` 导致 BC1.2 `CDP/DCP` 误报为 `Unknown` 与输入限流卡在 500mA 的问题：内核自动按接口类型调整 IINDPM（`CDP` 1.5A、`DCP` 2.0A、`SDP` 500mA，`VINDPM` 保持 4.2V 避免带载母线降压限流），真机电池端充电电流由约 270mA 提升至 580–630mA；`mt6357-gauge` 含 `CHARGE_COUNTER` 补丁，`dumpsys battery` 充电状态与库仑计数正常 |
 | Wi-Fi / SoftAP 热点 | ✅ | 7.3.8 内核 gen4m/WMT 模块 + 开源 `libwifi-hal-dandelion` + AOSP 13 AIDL `wpa_supplicant`（STA 扫描/连接/DHCP 正常）；并支持 AOSP 13 AIDL `hostapd` 在专用接口 `ap0` 开 WPA2 热点（`cmd wifi start-softap` 经跨重启实测 `SAP is enabled successfully`、`AP-ENABLED`、Tethering 网关 IP/路由正常，详见 [Wi-Fi SoftAP 专项报告](Documentation/dandelion/wifi-softap-alignment.md)）；`/dev/wmtWifi` 单字节射频开关，不重复装卸模块 |
 | 蓝牙 | ✅ | 7.3.8 内核双模协议栈（`BT_LE`/`BT_RFCOMM`/`BT_BNEP`）+ AOSP HIDL `btlinux` 加固版 HAL（mgmt 地址写入、4 线程 Binder 池与 fd 互斥保护）；设置页开关循环零崩溃，真机经典蓝牙扫描可用 |
 | 振动马达 | ✅ | `regulator-haptic` 的 Linux `input_ff` (`FF_RUMBLE`) 接口 + AOSP Vibrator AIDL v2 HAL（`VibratorFf`），开关周期准确，回调正常 |
-| 主摄与手电筒 | ✅ | `hi1337` 传感器（I2C `0x20`）经物理 `csi1` (`11c12000`) → `seninf3` (`port@1`) 接入 `camsv`；CAMSV DMA 行宽 `IMGO_XSIZE = bpl - 1`（字节单位）与 `bpl` 4 字节对齐修复后，1280×960 预览满 **30 fps** 零 DMA/IOMMU 错误；OSS `libcamera`（`simple` + CPU `ipa_soft_simple`）经 HIDL Camera Provider 2.4 接入 Camera2，方向角 `0°`（EXIF `Orientation=1`），支持 JPEG、`setTorchMode` 手电筒与单帧拍照闪光灯、`AE_STATE` 收敛上报 |
+| 主摄与手电筒 | ✅ | `hi1337` 传感器（I2C `0x20`）经物理 `csi1` (`11c12000`) → `seninf3` (`port@1`) 接入 `camsv`；CAMSV DMA 行宽 `IMGO_XSIZE = bpl - 1`（字节单位）与 `bpl` 4 字节对齐修复后，1280×960 预览满 **30 fps** 零 DMA/IOMMU 错误；OSS `libcamera`（`simple` + CPU `ipa_soft_simple`）经 HIDL Camera Provider 2.4 接入 Camera2，方向角 `0°`（EXIF `Orientation=1`），支持 JPEG、`setTorchMode` 手电筒与单帧拍照闪光灯、`AE_STATE` 收敛上报；已补齐 `android.hardware.camera.flash` 闪光灯 feature 声明（未虚标当前未实现的 `camera.autofocus`） |
 | 手动对焦（VCM） | ✅ | ChipNext **CN3927AF** 对焦马达（I2C2 `0x0c`，`vcamio` 1.8V + `vldo28` 2.8V 两路供电、EDLC 初始化、写 DAC 后 20ms 建立延时）已内建为 V4L2 `MEDIA_ENT_F_LENS` 子设备并挂接 `lens-focus`；支持 Android 标准手动对焦（`CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` → `LensPosition` → DAC），真机芯片回读 `0D→0`、`7.14D→511`、`12.14D→870` 精确重复，退出会话自动归位 DAC 0 省电；重启后 `/dev/v4l-subdev*` 权限自动就绪 |
 | 13MP 全像素模式 | ✅ | `hi1337` 双模式：默认 binning 预览 `2104×1560`（30 fps）+ 全像素 `capture_4208x3120_30fps`（`link_freq=720MHz`、4-lane 1440Mbps/lane，寄存器表与 4.19 逐对一致，像素阵列元数据 `[4208 3120]`、物理像面 `≈4.225×3.136 mm`）；软 ISP 输出上限 `4200×3120`，13MP JPEG（约 4.4 MB，`EXIF tag=1`）与 13MP 预览均全幅无接缝。gralloc `lockYCbCr` 后备布局查询修复了 Rogue HIDL gralloc 2.0 下 `0x22` 3 平面 YUV 预览条纹/绿底问题 |
-| 前置摄像头（GC5035 5MP） | ⚠️ | 驱动与双摄链路、跨重启自动加载、前摄 30 fps 出流、前后摄元数据隔离（前摄无闪光灯/定焦/像面 2.90×2.17mm/焦距 2.23mm，手电筒绑定真实后摄 ID）与前后摄切换均已真机验证；**前摄预览左右镜像/旋转观感与前摄 JPEG 成片方向尚未肉眼复核**（测试遵守隐私未拍用户、未存图）；详见[前置相机 GC5035 对齐专项报告](Documentation/dandelion/front-camera-gc5035-alignment.md) |
+| 前置摄像头（GC5035 5MP） | ⚠️ | 驱动与双摄链路、跨重启自动加载、前摄 30 fps 出流、前后摄元数据隔离（前摄无闪光灯/定焦/像面 2.90×2.17mm/焦距 2.23mm，手电筒绑定真实后摄 ID）与前后摄切换均已真机验证；**前摄预览左右镜像/旋转观感与前摄 JPEG 成片方向尚未肉眼复核**（测试遵守隐私未拍用户、未存图）；已补齐 `android.hardware.camera.front` feature 声明；详见[前置相机 GC5035 对齐专项报告](Documentation/dandelion/front-camera-gc5035-alignment.md) |
 | 相机 / 3A 与平台已知限制 | ⚠️ | 3A 为 CPU 软件轻量实现：已按 4.19 NVRAM 对齐 `againMax=16`、目标亮度 `50/255`、高光阈值 `240/255`，并启用经真机 A-B-A 与跨重启验证的 4.19 AWB locus（配本模组实测 `unitGain`）与 AWB 时间平滑参数（`speed: 0.15` / `greyThreshold: 0.10`，实测红增益波动 CV 由 3.12% 降至 0.99%，蓝线缆色彩还原正确）；4.19 CCM 候选**已做真机 A-B-A 测试**（饱和度提升但灰区偏品红、锐度与快门间色彩一致性下降），故不作默认（详见[相机专项报告 10.4 节](Documentation/dandelion/camera-4p19-alignment.md)）；CPU 模式下不支持数码变焦（`maxZoom=1.0`）与 AF/AE 区域选择（点按测光在 App 内安全回退）；13MP 预览受 CPU 解拜耳开销约 6–7 fps（JPEG 与硬件出流正常）；主摄仅支持手动对焦（`AF_MODE_OFF` + `LENS_FOCUS_DISTANCE`），无自动 CDAF 算法 |
 | GPU | ✅ | 闭源 PowerVR DDK（`pvrsrvkm.ko` / `pvr7_compat.ko`）在严格保持 GPU ABI 的前提下正常加载与渲染 |
 | GNSS 定位芯片与框架 | ⚠️ | `gps_drv` 内核模块、`/dev/stpgps`、WMT GPS 供电与外部 LNA（GPIO91）均已真机打通；芯片固件完整下发后输出 1 Hz 原始测量（`FE29` CRC 零错误），AOSP GNSS AIDL v2 HAL 与 `LocationManager` 星况回调已持久运行，断开桥即自动下电。室内深处 C/N0 约 20–28 dB-Hz，坐标解算依赖靠窗/室外信号几何（不注入假定位）。**注意 Android 13 后台定位节流**：App 退后台后 1 s 请求会被系统改为 30 分钟（`{bg}` 节流），定位测试须在 `--ez gnss_test true`（不开相机）前台模式下进行；详见[GNSS 专项报告](Documentation/dandelion/gnss-alignment.md) |
 | MicroSD 卡槽 | ✅ | 内核 `MMC_MTK` + 58.6 GiB SDXC 卡真机以 **UHS-I SDR104 / 4-bit / 1.8V** 枚举；补齐 4.19 同款 `CONFIG_EXFAT_FS=y`/`NLS_UTF8=y` 与 `/vendor/etc/fstab.redroid` `voldmanaged`（仅匹配 `11240000.mmc` 卡槽，绝不匹配 eMMC `11230000.mmc`）后，原生 `vold` 自动跑 `fsck.exfat` 并把 exFAT 主分区挂载到 `/storage/<UUID>`（FUSE 对 App 可见，`mountFlags=VISIBLE_FOR_WRITE`），跨冷重启验证通过；详见 [MicroSD/exFAT 专项报告](Documentation/dandelion/microsd-exfat-alignment.md) |
 | 红外发射 | ❌ 无硬件 | 经实机确认本机**没有红外发射器（无 IR LED）**。早期 `/dev/lirc0` 仅验证了 GPIO90 PWM 波形，正式分支已移除 `pwm-ir-tx` 设备树节点、红外 HAL 与 `consumerir` 声明 |
 | 指纹识别 | ❌ 无硬件 | 经实机 SPI0 探测（MISO 恒 `0xFF`）与用户确认，本机**未装配 Goodix 指纹模组**（4.19 DT 中的节点属多 SKU 共用模板），正式关闭该项 |
-| 加速度/陀螺仪/光感/距离传感器 | 🚧 未移植 | 原厂 4.19 经 SCP 协处理器私有总线 + Nanohub 固件采样（`ACCELHUB`/`ALSPSHUB`/`NANOHUB_MTK_IPI`），物理芯片不挂在 AP I2C 上；主线 7.3.8 无对应 SCP IPI/Nanohub 栈 |
+| 加速度/陀螺仪/光感/距离传感器 | 🚧 未移植 | 原厂 4.19 经 SCP 协处理器私有总线 + Nanohub 固件采样（`ACCELHUB`/`ALSPSHUB`/`NANOHUB_MTK_IPI`），物理芯片不挂在 AP I2C 上；主线 7.3.8 无对应 SCP IPI/Nanohub 栈，`sensorservice` 为 0 传感器。为避免虚标 feature 导致第三方 App 空指针崩溃，已通过独立 `<unavailable-feature>` XML 取消模板继承来的 `sensor.accelerometer`/`sensor.compass` 声明（不动模板原文件，未来 SCP 栈移植后删除该文件即恢复），见 [硬件 Feature 声明对齐报告](Documentation/dandelion/hardware-feature-flags-alignment.md) |
 | Android 音频应用层 | 🚧 未持久启用 | 内核 ALSA 播放与采集硬件通路已做最小安全验证（测后恢复原值、不保存录音）；Android `AudioService` 与持久 Audio HAL 未默认启用 |
 
 ---
@@ -85,6 +85,7 @@ userspace/
   apps/liveview/                    # LiveView 验证 App 源码（预览/JPEG/手电/闪光/变焦回退/手动对焦/振动，无录音权限）
   gnss/                             # GNSS 桥源码、PC 辅助解算脚本、固件哈希提取工具与星历工具
   bt/ wifi/ gps/ usb-adb/           # 早期已收录的命令行测试器与 USB FFS ADB 守护脚本
+  hardware-features/                # 硬件 feature 声明对齐包（闪光灯/前摄/多点触控与未移植传感器 feature 修正，零改动原模板 XML）
 Documentation/dandelion/            # 详细对齐测试报告与分支总览文档
 ```
 
@@ -215,16 +216,17 @@ python3 tools/healthcheck_930.py --json
 
 ## 8. 部署、持久化与回滚
 
-> 说明：完整回滚顺序为“卸载 LiveView → 相机层回滚（支持 `install_device.sh` manifest 或已知 drop-in 快照）→ 清理外置 SD 卡自动挂载 fstab（仅当内容与受管行严格一致时移除）→ 清理 SoftAP `hostapd` drop-in（两阶段只读预检，全部匹配精确 SHA-256 才删，用户修改过/符号链接在写盘前报错中止）→ 基础持久层回滚（恢复 `#219` `boot` 64MiB 全量回读校验）”。
+> 说明：完整回滚顺序为“卸载 LiveView → 相机层回滚（支持 `install_device.sh` manifest 或已知 drop-in 快照）→ 清理外置 SD 卡自动挂载 fstab（仅当内容与受管行严格一致时移除）→ 清理 SoftAP `hostapd` drop-in（两阶段只读预检，全部匹配精确 SHA-256 才删，用户修改过/符号链接在写盘前报错中止）→ 清理硬件 feature XML drop-in（`feature_xml_layer` 写盘前 fail-closed 校验）→ 基础持久层回滚（恢复 `#219` `boot` 64MiB 全量回读校验）”。
 
 > **警告**：`tools/persist930/` 脚本会直接修改设备 `/vendor`（位于 userdata 分区 `mmcblk0p41` 上的 Redroid 根文件系统）和 `boot` 分区。务必先完整阅读脚本头部与 `Documentation/dandelion/alignment-930-overview.md` 的升级/回滚前置条件。
 
 - **安装**：将本仓库构建出的模块、用户自行准备的固件、以及 `userspace/hal/` 中编译出的 HAL 二进制与源码整理到工作目录后，使用 `tools/persist930/` 中的部署脚本执行原子写入与 SHA-256 核对。
 - **升级注意**：若设备上曾安装过包含早期红外测试组件的旧版持久层，升级到去红外新版前请先删除旧的红外 4 个文件（`zz930-ir-service`、`zz930-ir.rc`、`zz930-ir.xml`、`android.hardware.consumerir.xml`）并 `sync`，或先做一次干净回滚再重新安装。
 - **完整性核验**：运行 `verify_persist.py` 核对持久文件 SHA-256 与 `boot` / `recovery` 分区哈希。
-- **回滚**：使用 `tools/persist930/rollback_all.py` 做完整可逆回滚。它会在 Recovery 挂载 `p41` 时依次处理：① **相机层回滚**（有 `/data/vendor/cam930_backup/manifest.tsv` 时按 manifest 恢复；无 manifest 时按已知相机 drop-in 清单 + `pre_lists` 精准删除）；② **SD 卡 `fstab.redroid`**（仅当内容与受管行严格一致时移除，用户改过或符号链接保留）；③ **SoftAP `hostapd` drop-in**（`hostapd_layer` 两阶段只读预检，仅当 3 个文件 SHA-256 都与受管值一致时删除，否则在写盘前报错中止）；④ **基础层** `pd.rollback()`（恢复 `libwifi-hal.so` 与模拟蓝牙 `.sim.rc`、删除基础 drop-in、校验受保护文件 SHA 与 5 个 `DIR_LISTS` 目录列表）；最后把 `boot` 刷回原始 `#219` 并做 64 MiB 逐字节回读校验（`boot` SHA-256 `11f5f65d84e7a3a8b209d19b2f8ebd826126d862bb42faa8a9d18c368acfa62d`，`recovery` 分区 `p2` 从不写入）。避免跳过这些层直接单独跑 `pd.rollback()` 导致残留文件使目录列表不匹配而在改了一半的 `p41` 上中止。
+- **回滚**：使用 `tools/persist930/rollback_all.py` 做完整可逆回滚。它会在 Recovery 挂载 `p41` 时依次处理：① **相机层回滚**（有 `/data/vendor/cam930_backup/manifest.tsv` 时按 manifest 恢复；无 manifest 时按已知相机 drop-in 清单 + `pre_lists` 精准删除）；② **SD 卡 `fstab.redroid`**（仅当内容与受管行严格一致时移除，用户改过或符号链接保留）；③ **SoftAP `hostapd` drop-in**（`hostapd_layer` 两阶段只读预检，仅当 3 个文件 SHA-256 都与受管值一致时删除，否则在写盘前报错中止）；④ **硬件 feature XML drop-in**（`feature_xml_layer` 同样做写盘前 SHA 核验）；⑤ **基础层** `pd.rollback()`（恢复 `libwifi-hal.so` 与模拟蓝牙 `.sim.rc`、删除基础 drop-in、校验受保护文件 SHA 与 5 个 `DIR_LISTS` 目录列表）；最后把 `boot` 刷回原始 `#219` 并做 64 MiB 逐字节回读校验（`boot` SHA-256 `11f5f65d84e7a3a8b209d19b2f8ebd826126d862bb42faa8a9d18c368acfa62d`，`recovery` 分区 `p2` 从不写入）。避免跳过这些层直接单独跑 `pd.rollback()` 导致残留文件使目录列表不匹配而在改了一半的 `p41` 上中止。
 - **相机用户态与前摄模块安装**：主摄/前摄的 `.so`、`ipa_simple` 调谐配置、双摄 `camera_hal.yaml`、`dandelion-camera.rc` 及前摄 `gc5035.ko`/`zz930-gc5035-load.sh` 请使用 `userspace/hal/camera/install_device.sh` 统一安装与回滚。首次安装时会把原始文件备份到持久私有目录 `/data/vendor/cam930_backup`（`0700`）并写入 `manifest.tsv`（记录各文件首次安装前是否存在）与 `created_dirs.txt`，后续重复安装升级不会覆盖原始基线；`sh install_device.sh <STAGE> rollback` 可精确恢复安装前的 `/vendor` 文件与目录状态，回滚后自动归档备份目录防二次误操作。安装前摄后建议重启一次，让 `post-fs-data` 同步加载在相机 provider 启动前完成绑定。
-- **优雅重启**：Android 运行在子 PID 命名空间中，`reboot()` 系统调用会被内核拦截而不执行正常 `kernel_restart`。本分支提供的持久重启脚本通过 `dandelion_normal_reboot` 内核模块直接调用 `kernel_restart(NULL)` / `kernel_restart("recovery")`，从而正常重启进 Android 或进 Recovery，而不是掉回引导异常模式。
+- **优雅重启**：Android 运行在子 PID 命名空间中，`reboot()` 系统调用会被内核拦截而不执行正常 `kernel_restart`。本分支提供的持久重启脚本通过 `dandelion_normal_reboot` 内核模块直接调用 `kernel_restart(NULL)` / `kernel_restart("recovery")`，从而正常重启进 Android 或进 Recovery，而不是掉回引导异常模式；模块 `reboot_notifier` 已加入 `ksys_sync_helper()` 并在包装脚本中先执行 `sync`，避免热重启丢失刚写入的文件。
+- **硬件 feature 声明对齐**：`userspace/hardware-features/`（含 `install_device.sh` 安装/回滚与沙箱测试）。用两个独立 XML 修正通用 Redroid 模板与实际硬件的 feature 错位（补 `camera.flash`/`camera.front`/jazzhand 多点触控声明；用官方 `<unavailable-feature>` 取消未移植的加速度/指南针虚标声明），不改任何原模板文件。若需让 `healthcheck_930.py` 一并核验这些 feature 声明，加 `--require-hardware-features` 参数。
 
 ---
 
@@ -264,6 +266,7 @@ python3 tools/healthcheck_930.py --json
 - [Wi-Fi SoftAP 热点与热重启刷盘专项报告](Documentation/dandelion/wifi-softap-alignment.md)：AIDL `hostapd` 接入、`ro.vendor.wifi.sap.interface=ap0` 接口选择、VINTF `<version>1</version>`、跨重启热点启停与 Tethering 网关实测数据、熄屏 PNO 说明，以及 `dandelion_normal_reboot` 加入 `ksys_sync_helper` 根治热重启丢文件的根因。
 - [GNSS 4.19 对齐与室内定位边界专项报告（脱敏版）](Documentation/dandelion/gnss-alignment.md)：固件校验下发、外部 LNA/WMT 供电与桥接自动下电、AIDL v2 HAL 星况回调、室内弱信号与 Android 13 后台 `{bg}` 30 分钟定位节流实测证据及安全前台测试方法。
 - [前置相机 GC5035 对齐专项报告（脱敏版）](Documentation/dandelion/front-camera-gc5035-alignment.md)：GC5035 2-lane 物理端口与 lane 定案、MCLK 26MHz、`vcamd` 1.1V/1.2V 共享轨投票冲突修复、`seninf` PM 连带唤醒解耦、Streams API 路由修复、开机前同步 `insmod` 持久化与真机双摄切换验证数据、待肉眼复核项与 provider 安全运维纪律。
+- [硬件 Feature 声明对齐专项报告（脱敏版）](Documentation/dandelion/hardware-feature-flags-alignment.md)：`SystemConfig` `<unavailable-feature>` 机制源码依据、闪光灯/前摄/10 指多点触控 feature 补齐与传感器虚标取消的原因、真机安装↔回滚↔重装跨重启双向闭环验证数据。
 
 ---
 

@@ -237,3 +237,18 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
   - `libcamera.so`：`2969d05f8a0d0b4acbf957f0e4c4eb4a1df37e1ce8bccf13d8e48ebfcca88cfb`
   - `ipa_soft_simple.so`：`9848b3d258e284744e613ce0b4c9b938018af5af7a543f0924ca074fda8055e3`
   - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`0f8741831190cf6464d1a8164a170237fb3f708651c931a4dfdc591840d7640e`
+
+
+## CPU 软 ISP 线程数调优（threads: 8，2027-01-02）
+
+`configs/configuration.yaml` 的 `software_isp.threads` 从 `4` 调整为 `8`（其余字段不变），基于真机后摄实测：
+
+| `threads` | LiveView 1280×960 后摄预览 fps | Open Camera (Camera2 预览+13MP JPEG 流) fps |
+|---|---|---|
+| 4（旧默认） | 18.56 | 6.02 |
+| 6 | 21.18 | 8.09 |
+| 8（新默认） | 24.37 | 8.44 |
+
+- 测量方法：`dumpsys media.camera` 的 `Frames produced` 差值除以 5.3 s 采样窗口（精确 `date +%s%N` 时间戳）；全程后摄，前摄 `4-003f` `suspended`、后摄 `2-0020` `active`，无 `libcamera:E` 错误。
+- 线程级 CPU（`/proc/<provider>/task/*/stat` 求和）：`threads=4` 时 LiveView 约 249%（DebayerCpu 4 线程约 187%）、Open Camera 约 290%（DebayerCpu 约 268%）；`threads=8` 时 LiveView 约 345%（DebayerCpu 8 线程各约 50%，合计约 281%）、Open Camera 约 446%（DebayerCpu 合计约 419%）。8 线程仍留有余量且预览更流畅，故采用 `threads: 8`。
+- 早期报告（`alignment-930-test-report.md` / `alignment-930-overview.md`）中 `threads: 4` 的省电记录是历史状态；在 CPU 软 ISP 全分辨率解拜耳场景下 8 线程预览帧率更高，本配置为当前默认。

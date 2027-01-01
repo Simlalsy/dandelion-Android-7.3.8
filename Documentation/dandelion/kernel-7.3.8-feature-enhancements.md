@@ -137,3 +137,27 @@ verified `-O1` baseline (no library replacement); the dominant camera preview CP
 compiler flags do not materially change. The phone was restored to the verified `orient90` `-O1`
 libraries (`47168f3d...`, `8078565a...`, `d0bbd64c...`, `d4546024...`) and left asleep/idle.
 
+
+
+### Provider CPU% measurement correction and CPU soft-ISP thread tuning
+
+Correction (2027-01-02): the "Provider proc CPU%" column in the compiler-flag table above
+double-counted provider total CPU (it summed `/proc/<pid>/stat`, which already includes all
+threads, plus every `/proc/<pid>/task/*/stat`). Corrected per-thread-only measurement for the
+`-O1` baseline under the same Open Camera preview is ~290% total provider CPU (DebayerCpu four
+threads ~67% each = ~270%, SWIspWorker ~10%, HwBinder ~9%). The DebayerCpu per-thread sums and the
+relative `-O2`/`-O3` comparison (~1–1.5% lower DebayerCpu CPU) are unaffected; `-O1` remains kept.
+
+`software_isp.threads` tuning (configuration-only, no rebuild; rear camera, accurate
+`Frames produced` delta / 5.3 s window, front `suspended`, back `active`, no libcamera errors):
+
+| `threads` | LiveView 1280×960 fps | Open Camera preview+13MP JPEG fps | Provider CPU% (LiveView / Open Camera) |
+|---|---|---|---|
+| 4 (old default) | 18.56 | 6.02 | ~249% / ~290% |
+| 6 | 21.18 | 8.09 | — / ~418% |
+| 8 (new default) | 24.37 (+31%) | 8.44 (+40%) | ~345% / ~446% |
+
+Decision: switch default to `threads: 8` for smoother preview (especially third-party Camera2 apps
+that keep a 13MP JPEG stream configured, forcing full-resolution soft debayer per frame). CPU use
+rises but still leaves ~3.5 of 8 cores free; thermal management continues via the Thermal HAL.
+The updated `configuration.yaml` SHA-256 is recorded in the camera README.

@@ -3,4 +3,4 @@ version: 1
 configuration:
   software_isp:
     mode: cpu
-    threads: 4
+    threads: 8

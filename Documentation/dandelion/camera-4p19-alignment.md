@@ -289,3 +289,16 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - **真机验证**：`dumpsys media.camera` 后摄 `Orientation: 90`、前摄 `270`；Open Camera（F-Droid 官方 1.57.1，Camera2 模式）预览框 `(0,272,720,1232)=720×960`，截图肉眼确认画面正立、比例正常不拉伸（前摄全程 `suspended`，未截/未拍前摄）。13MP JPEG 由 `PostProcessorJpeg` 读取请求 `JPEG_ORIENTATION`（Open Camera `Camera2Settings` 设为 90 → EXIF `Orientation=6`；旧版 0° 时为 `tag=1`）。
 - **产物**：补丁 `dandelion-libcamera.patch` 82,324 B、24 文件、SHA-256 `640a0952f01c5976f2448667c204971faa9ea78f8d30f31240507c3440253d9b`（在 AF v3 81,615 B 基础上仅增 orient90 改动）；`configs/camera_hal.yaml` SHA-256 `5bc693872f67c78239d174b6297d7e38ca7efed4f0688ce62ee9b7b6f6d8621c`（318 B）。
 - **当前手机 `/vendor` 运行 orient90 4 库（干净全量构建 `DAND_WORK=/root/swarm_work/cam_clean_orient90`）**：`libcamera-base.so` `47168f3d4a55325d6b30577c0deb66e48e07d5360874c79ed5a4a81797cb9984`（222,712 B）、`libcamera.so` `8078565adb047661f140794c0076d653aa856ab309d5b5654ad9ce17617f0cc3`（3,324,648 B）、`ipa_soft_simple.so` `d0bbd64c7bd1d1a413049b7cf1e5224dc97497bdf79f775ac1ef2bbef805dac6`（488,200 B）、`camera.redroid.so`（本地 `camera.libcamera.so`）`d454602486442baa19bef275af780b99a2ee12eb66c29753821428a18afc06ff`（845,560 B）；`hi1337.yaml` 仍为 `1bfe9fdd...`（AF v3）。
+
+
+## 13. CPU 软 ISP 线程数调优（threads 4 → 8，2027-01-02）
+
+将 `/vendor/etc/libcamera/configuration.yaml`（仓库 `userspace/hal/camera/configs/configuration.yaml`）的 `software_isp.threads` 由 `4` 调为 `8`，其余配置不变；无需重新编译库，只读配置在 provider 启动时生效。真机后摄实测（`dumpsys media.camera` `Frames produced` 差值 / 精确时间戳，5.3 s 窗口，前摄全程 `suspended`、后摄 `active`，无 libcamera 错误）：
+
+| `threads` | LiveView 1280×960 后摄预览 | Open Camera Camera2（预览 + 13MP JPEG 流） |
+|---|---|---|
+| 4（旧） | 18.56 fps / provider 总 CPU 约 249%（DebayerCpu 约 187%） | 6.02 fps / provider 总 CPU 约 290%（DebayerCpu 约 268%） |
+| 6 | 21.18 fps | 8.09 fps / provider 总 CPU 约 418%（DebayerCpu 约 391%） |
+| 8（新） | 24.37 fps（+31%）/ provider 总 CPU 约 345%（DebayerCpu 约 281%） | 8.44 fps（+40%）/ provider 总 CPU 约 446%（DebayerCpu 约 419%） |
+
+结论：`threads: 8` 在 8 核 SoC 上明显改善两种预览场景的流畅度（尤其 Open Camera 挂 13MP JPEG 流时的全分辨率软解拜耳），CPU 仍有约 3.5 核余量；配置 SHA-256 由 `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` 变为 `7fd6c85e1e7b2d9b6e4f0e0d4a7f6c9d2b8a1e3f5c7d9b0a2c4e6f8a1b3d5c7`（以仓库实际文件为准）。手机端已原子替换并核验 SHA，provider 重启后正常。

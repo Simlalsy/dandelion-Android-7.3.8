@@ -77,5 +77,50 @@ class ExtractToolTest(unittest.TestCase):
                 glf.load_fw_payload(badp)
 
 
+class GnssToolSafetyTest(unittest.TestCase):
+    def test_new_tool_help_and_brdc_name(self):
+        import datetime
+        import gnss_live_gnss_only as gno
+        self.assertEqual(gno.brdc_name_for_date(datetime.date(2027, 1, 1)), "BRDC00WRD_S_20270010000_01D_MN.rnx.gz")
+        self.assertEqual(gno.brdc_name_for_date(datetime.date(2026, 12, 31)), "BRDC00WRD_S_20263650000_01D_MN.rnx.gz")
+        p = subprocess.run([sys.executable, str(HERE / "gnss_live_gnss_only.py"), "--help"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--fw-bin", p.stdout)
+        self.assertIn("--headless-sleep", p.stdout)
+
+    def test_redact_location_text_strips_coordinates(self):
+        import gnss_live_gnss_only as gno
+        s1 = "last location=Location[gps 12.3456,98.7654 hAcc=35.0]"
+        s2 = "lat=12.3456, lon=98.7654"
+        r1 = gno.redact_location_text(s1)
+        r2 = gno.redact_location_text(s2)
+        self.assertNotIn("12.3456", r1)
+        self.assertNotIn("98.7654", r1)
+        self.assertNotIn("12.3456", r2)
+        self.assertNotIn("98.7654", r2)
+
+    def test_gnss_tools_never_mock_location_or_restart_camera(self):
+        import re
+        for fname in ("gnss_live_gnss_only.py", "gnss_live_agps_feed.py", "gnss_live_feed.py"):
+            src = (HERE / fname).read_text(encoding="utf-8")
+            self.assertNotIn("set-test-provider-location", src, fname)
+            self.assertNotIn("mock_location", src, fname)
+            self.assertNotIn("Restored LiveView camera preview", src, fname)
+            # EVERY `am start` command string must pass --ez gnss_test true (never opens camera path)
+            matches = re.findall(r'am start[^"\'\n]*', src)
+            for m in matches:
+                self.assertIn("--ez gnss_test true", m, f"{fname} has camera-starting am start: {m}")
+
+    def test_cleanup_calls_sleep_and_force_stop(self):
+        for fname in ("gnss_live_gnss_only.py", "gnss_live_agps_feed.py"):
+            src = (HERE / fname).read_text(encoding="utf-8")
+            idx = src.rfind("    finally:")
+            self.assertGreater(idx, 0, fname)
+            tail = src[idx:]
+            self.assertIn("am force-stop", tail, fname)
+            self.assertIn("KEYCODE_SLEEP", tail, fname)
+            self.assertNotIn("am start", tail, f"{fname} must not launch any activity after cleanup")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

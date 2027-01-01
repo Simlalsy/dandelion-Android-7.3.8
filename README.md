@@ -207,8 +207,8 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
 
 1. **固件合规获取**：仓库不包含 MediaTek 闭源 GPS 固件二进制。`userspace/gnss/extract_gps_fw.py` 可从你本地合法提取的 `libmnl.so` 中按精确偏移与长度提取固件记录，并**强校验记录 SHA-256、头部与尾部标签**，校验通过才写出固件 payload（校验失败立即退出）。
 2. **设备内桥接**：`userspace/gnss/gps_bridge.c` 在设备回环地址 `127.0.0.1` 提供临时 TCP 字节桥到 `/dev/stpgps`（桥客户端断开即自动关闭 `/dev/stpgps`，触发 WMT GPS 下电，最长会话上限 900 秒）。
-3. **PC 辅助定位工具**：`userspace/gnss/gnss_live_agps_feed.py` 自动从德国联邦制图与大地测量局（BKG）公开 HTTP 目录下载当天 IGS 广播星历（`BRDC` RINEX）预载入开源 `opengps-mtk` 解算器，将真实卫星解算的位置和星况通过回环链路送入手机的 AOSP GNSS HAL。**工具不打印、不保存坐标**。
-4. **源码本地独立解算状态**：本分支 GNSS HAL 已验证的是「框架绑定 + 周期星况上报」链路；定位坐标解算当前由 `userspace/gnss/` 的 PC 端开源解算工具完成并推入回环端口，HAL 自身不伪造定位结果。
+3. **PC 辅助定位工具**：`userspace/gnss/gnss_live_gnss_only.py`（推荐，默认保持前台 `--ez gnss_test true` 订阅，**不打开相机**）与 `gnss_live_agps_feed.py` 自动从德国联邦制图与大地测量局（BKG）公开 HTTP 目录下载当天 IGS 广播星历（`BRDC` RINEX）预载入开源 `opengps-mtk` 解算器，将真实卫星解算的位置和星况通过回环链路送入手机的 AOSP GNSS HAL。**工具不打印、不保存坐标，结束退出时绝不重新拉起相机预览，而是关闭桥给 GPS 下电并熄屏**。测试与运维细节见 [GNSS 4.19 对齐与室内定位边界专项报告](Documentation/dandelion/gnss-alignment.md)。
+4. **Android 13 后台定位节流与信号边界（重要实测结论）**：如果订阅定位的 App 退到后台（HOME / 熄屏），Android 13 会把 1 s 定位请求节流到 **30 分钟**（`dumpsys` 显示 `{bg} Request[@+30m0s0ms ...]`，HAL 收到 `setPositionMode minIntervalMs=1800000`）——所以**定位测试必须保持 `gnss_test` 前台运行**（此模式不打开相机），并尽量在靠窗/室外进行；室内深处 `C/N0` 约 20–28 dB-Hz 时取决于卫星几何可能达不到 4 颗时间同步锁定，此情况下工具**绝不注入假定位**，框架「绑定 + 周期星况上报」链路本身已真机验证可用。
 
 ---
 
@@ -236,6 +236,7 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
 - [功能对齐与持久化总览](Documentation/dandelion/alignment-930-overview.md)：架构说明、根因对照、快速上手与回滚清单。
 - [完整真机对齐测试报告（脱敏版）](Documentation/dandelion/alignment-930-test-report.md)：包含 Wi-Fi/BT 全协议栈测试、相机 30 fps 长稳 soak、20 步全量回滚往返验证、55 项持久文件哈希一致性核验等原始数据（SSID、MAC、周边设备名与设备序列号已脱敏）。
 - [相机 4.19 对齐专项报告（脱敏版）](Documentation/dandelion/camera-4p19-alignment.md)：方向角定标与 `TextureView` 变换矩阵、CAMSV `IMGO_XSIZE` 字节单位根因与 13MP 接缝破解、CN3927AF 手动对焦全链路、gralloc `lockYCbCr` 布局修复、4.19 NVRAM 3A 与 AWB locus 参数、CPU 分区统计根因修复与真机重启持久化核验数据。
+- [GNSS 4.19 对齐与室内定位边界专项报告（脱敏版）](Documentation/dandelion/gnss-alignment.md)：固件校验下发、外部 LNA/WMT 供电与桥接自动下电、AIDL v2 HAL 星况回调、室内弱信号与 Android 13 后台 `{bg}` 30 分钟定位节流实测证据及安全前台测试方法。
 - [前置相机 GC5035 对齐专项报告（脱敏版）](Documentation/dandelion/front-camera-gc5035-alignment.md)：GC5035 2-lane 物理端口与 lane 定案、MCLK 26MHz、`vcamd` 1.1V/1.2V 共享轨投票冲突修复、`seninf` PM 连带唤醒解耦、Streams API 路由修复、开机前同步 `insmod` 持久化与真机双摄切换验证数据、待肉眼复核项与 provider 安全运维纪律。
 
 ---

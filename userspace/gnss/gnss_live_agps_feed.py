@@ -497,14 +497,14 @@ dmesg | grep 'GNSSHAL' | tail -n 18
         time.sleep(2)
         _, post = adb.run_adb_root_stdin(ser, f"pgrep -x {glf.BRIDGE_DEV_NAME} || echo BRIDGE_EXITED_CLEAN\ndmesg | grep 'WMT turn off GPS' | tail -n 1\n", timeout=15)
         print("[gnss_focus] Cleanup:\n" + post, flush=True)
-        _, rec = adb.run_adb_root_stdin(ser, "am force-stop com.dandelion.liveview\nsleep 1\n"
-                                           "am start -a android.intent.action.MAIN -n com.dandelion.liveview/.MainActivity\n"
-                                           "sleep 8\n"
-                                           "uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1 || true\n"
-                                           "grep -o 'content-desc=\"live_fps[^\"]*\"' /data/local/tmp/u.xml || true\n"
-                                           "rm -f /data/local/tmp/u.xml\n"
-                                           "echo \"TOMB=$(ls -1 /data/tombstones/ | wc -l)\"\n", timeout=30)
-        print("[gnss_focus] Restored LiveView camera preview:\n" + rec, flush=True)
+        _, rec = adb.run_adb_root_stdin(ser, "am force-stop com.dandelion.liveview\nsleep 2\n"
+                                           "input keyevent KEYCODE_SLEEP\n"
+                                           "sleep 1\n"
+                                           "settings put global stay_on_while_plugged_in 0\n"
+                                           "settings put system screen_off_timeout 60000\n"
+                                           "echo \"BRIGHT=$(cat /sys/class/backlight/14014000.dsi.0/brightness) TOMB=$(ls -t /data/tombstones | head -n 1)\"\n"
+                                           "dumpsys power | grep mWakefulness=\n", timeout=30)
+        print("[gnss_focus] Clean exit (camera preview NOT restarted, screen asleep):\n" + rec, flush=True)
 
 
 if __name__ == "__main__":

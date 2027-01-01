@@ -244,3 +244,14 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - **颜色与白平衡无回退**：三组 6 张 JPEG 灰垫 `R/G` 全部稳定在 `1.095–1.126`（不新增偏色），灰垫 `B/G` 在 B 组更集中（`1.013–1.016`），锐度 `102.5–104.2` 与基线持平或略高，文件大小均约 `300 KB`。
 - **持久默认核验**：已将上述 B 组参数配置写入设备持久 `/vendor/etc/libcamera/ipa/simple/hi1337.yaml` 与仓库 `userspace/hal/camera/configs/ipa/simple/hi1337.yaml`（3,567 B，SHA-256 **`6f2dcef79988fada73917bd3581b4358f27ede95c939994c8b15298bf8ae07ed`**），1 次温和 provider 停启生效后再次实测 20 s：`live_fps_30`、`CV_R=1.01%`、`CV_B=1.36%`、`E libcamera=0`、关流后双摄 `suspended`、VCM DAC 归 `0`、屏幕熄灭在 CDP 线充电、0 新增墓碑。
 - 运维纪律全程遵守：所有 YAML 切换均为 `am force-stop` → 等 8 s → `setprop ctl.stop` → 轮询 `init.svc` 停稳 → `sleep 2` → 同目录临时文件原子 `mv` → `setprop ctl.start` 轮询 `running`；**零手动 `kill`、零强杀 provider**，测试后清理全部缓存与临时文件并恢复候选 v2 LiveView 安装包。
+
+
+### 10.5 CPU 软 ISP 数码变焦（`SCALER_CROP_REGION`）的架构边界（源码核实）
+
+`LiveView` 在 CPU 模式下 `SCALER_AVAILABLE_MAX_DIGITAL_ZOOM` 为 `1.0`（`btn_zoom` 因此只显示 `1.0x`），这不是漏开配置项，而是上游 `DebayerCpu` 的架构设计：
+
+- `Debayer` 基类默认 `canCrop()` 返回 `false`（`src/libcamera/software_isp/debayer.h:53`），`DebayerCpu` 未重写该方法；只有支持纹理 UV 采样的 EGL/GPU 解拜耳后端才支持 `crop` 缩放。
+- `DebayerCpu::process`（`debayer_cpu.cpp:1255-1258`）显式以 `[[maybe_unused]] const Rectangle &crop` 忽略裁剪参数；它按 `configure()` 时确定的 `window_`（`debayer_cpu.h:164`）做 **1:1 Bayer 像素窗口解拜耳**。
+- `DebayerCpuThread::configure`（`debayer_cpu.cpp:801/810`）在线程初始化时按 `window_.width` 固定分配行缓冲和打包行缓冲，不支持每帧改变输出宽度做空间缩放。上游 `simple.cpp` 的 `updateScalerCrop()`（约 978 行）也显式检查 `swIsp_->canCrop()` 为 false 时不注册 `controls::ScalerCrop`。
+
+我们已在真机验证 GPU/EGL 软 ISP 在本机 Redroid 环境下存在低帧率与右侧花屏问题，因此持久采用 `mode: cpu`。在 CPU 后端实现真正的数码变焦需要额外引入保持 2×2 Bayer 相位对齐的空间缩放器，会改动高频逐行热路径并带来摩尔纹与性能回退风险，故不贸然修改，如实记录 `maxZoom=1.0` 为当前已知设计限制。同理，上游 `simple` 管线 `maxRegions` 默认 `{0,0,0}`，点按测光在 `LiveView` 中已有安全的 `FEATURE_UNSUPPORTED` 回退。

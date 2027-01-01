@@ -311,5 +311,124 @@ class CameraLayerRollbackOrderTest(unittest.TestCase):
             cam.plan_from_manifest_text("1\t0:0\t0644\t\tsystem/bin/sh")
 
 
+import camhal_layer as _camhal_for_recovery_tests
+
+
+class CamhalRecoveryExecutionMockTest(unittest.TestCase):
+    """Exercise camhal_layer Recovery p41 execution functions with a faithful mock `pd` facade.
+
+    Mirrors persist_device.check (raises RuntimeError when cond is falsy) and feeds realistic
+    Recovery script stdout so parsing, fail-closed confirmation and call ordering are tested.
+    """
+
+    class _FakePd:
+        def __init__(self, outputs):
+            self.outputs = list(outputs)
+            self.bodies = []
+
+        def p41_mount_script(self, body):
+            return "MOUNT_WRAPPER_BEGIN\n" + body + "\nMOUNT_WRAPPER_END"
+
+        def run_rec_script(self, t, body, timeout=0):
+            self.bodies.append(body)
+            assert self.outputs, f"unexpected extra run_rec_script call #{len(self.bodies)}"
+            item = self.outputs.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item() if callable(item) else item
+
+        @staticmethod
+        def check(cond, msg):
+            if not cond:
+                raise RuntimeError(str(msg))
+
+    def test_manifest_absent_returns_false_after_single_read(self):
+        fake = self._FakePd(["P41_MOUNT_SESSION_OK\nCAM_P41_MANIFEST_ABSENT\n"])
+        ok = _camhal_for_recovery_tests.rollback_from_p41_manifest(fake, object())
+        self.assertFalse(ok)
+        self.assertEqual(len(fake.bodies), 1)
+        self.assertIn("CAM_P41_MANIFEST_ABSENT", fake.bodies[0])
+
+    def test_manifest_present_restores_and_removes_before_base(self):
+        sha_a = "a" * 64
+        manifest = (
+            f"1\t0:0\t0644\t{sha_a}\tvendor/etc/init/dandelion-camera.rc\n"
+            "0\t0:0\t0644\t0\tvendor/lib/modules-930/gc5035.ko\n"
+        )
+        fake = self._FakePd([
+            "P41_MOUNT_SESSION_OK\nCAM_P41_MANIFEST_FOUND\n===CAM_MANIFEST_BEGIN===\n"
+            + manifest + "===CAM_MANIFEST_END===\n",
+        ])
+
+        def second_out():
+            body = fake.bodies[1]
+            self.assertIn("mv -f \"$R/vendor/etc/init/dandelion-camera.rc.camrtmp\"", body)
+            self.assertIn('rm -f "$R/vendor/lib/modules-930/gc5035.ko"', body)
+            self.assertIn("created_dirs.txt", body)
+            self.assertIn("rolledback", body)
+            return (
+                "P41_MOUNT_SESSION_OK\nCAM_RESTORED_OK vendor/etc/init/dandelion-camera.rc\n"
+                "CAM_REMOVED_OK vendor/lib/modules-930/gc5035.ko\nCAM_P41_MANIFEST_DONE\n"
+            )
+
+        fake.outputs.append(second_out)
+        ok = _camhal_for_recovery_tests.rollback_from_p41_manifest(fake, object())
+        self.assertTrue(ok)
+        self.assertEqual(len(fake.bodies), 2)
+        # Must run under the p41 mount wrapper
+        for b in fake.bodies:
+            self.assertTrue(b.startswith("MOUNT_WRAPPER_BEGIN") and b.endswith("MOUNT_WRAPPER_END"))
+
+    def test_manifest_path_traversal_aborts_before_any_write_script(self):
+        manifest = "0\t0:0\t0644\t0\tvendor/../data/adb/su\n"
+        fake = self._FakePd([
+            "P41_MOUNT_SESSION_OK\nCAM_P41_MANIFEST_FOUND\n===CAM_MANIFEST_BEGIN===\n"
+            + manifest + "===CAM_MANIFEST_END===\n"
+        ])
+        with self.assertRaises(RuntimeError):
+            _camhal_for_recovery_tests.rollback_from_p41_manifest(fake, object())
+        self.assertEqual(len(fake.bodies), 1, "write script must not run on traversal")
+
+    def test_missing_mount_session_confirmation_is_fail_closed(self):
+        manifest = "0\t0:0\t0644\t0\tvendor/bin/zz930-gc5035-load.sh\n"
+        fake = self._FakePd([
+            "P41_MOUNT_SESSION_OK\nCAM_P41_MANIFEST_FOUND\n===CAM_MANIFEST_BEGIN===\n"
+            + manifest + "===CAM_MANIFEST_END===\n",
+            "CAM_REMOVED_OK vendor/bin/zz930-gc5035-load.sh\nCAM_P41_MANIFEST_DONE\n",  # NO P41_MOUNT_SESSION_OK!
+        ])
+        with self.assertRaises(RuntimeError):
+            _camhal_for_recovery_tests.rollback_from_p41_manifest(fake, object())
+
+    def test_known_dropins_respects_pre_lib64_and_fail_closed(self):
+        pre_lists = {"PRE_LIB64": ["libcamera.so"]}
+        captured = {}
+
+        fake = self._FakePd([None])
+        def make_ok():
+            body = fake.bodies[0]
+            captured["body"] = body
+            rels = []
+            for ln in body.splitlines():
+                if ln.startswith('rm -f "$R/'):
+                    rels.append(ln.split('rm -f "$R/', 1)[1].split('"', 1)[0])
+            self.assertTrue(rels, "expected rm -f commands in generated body")
+            marks = "\n".join(f"CAM_KNOWN_RM_OK {r}" for r in rels)
+            return "P41_MOUNT_SESSION_OK\n" + marks + "\nCAM_KNOWN_DONE\n"
+
+        fake.outputs[0] = make_ok
+        ok = _camhal_for_recovery_tests.rollback_known_dropins(fake, object(), pre_lists)
+        self.assertTrue(ok)
+        body = captured["body"]
+        self.assertIn('rm -f "$R/vendor/lib/modules-930/gc5035.ko"', body)
+        # Pre-existing libcamera.so must NOT be removed (owned by pre-camera state)
+        self.assertNotIn('rm -f "$R/vendor/lib64/libcamera.so"', body)
+        # Must never touch base-owned zz930hal-prep.sh
+        self.assertNotIn("zz930hal-prep.sh", body)
+
+        fake2 = self._FakePd(["P41_MOUNT_SESSION_OK\necho ok\n"])
+        with self.assertRaises(RuntimeError):
+            _camhal_for_recovery_tests.rollback_known_dropins(fake2, object(), None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -47,7 +47,7 @@
 | 相机 / 3A 与平台已知限制 | ⚠️ | 3A 为 CPU 软件轻量实现：已按 4.19 NVRAM 对齐 `againMax=16`、目标亮度 `50/255`、高光阈值 `240/255`，并启用经真机 A-B-A 与跨重启验证的 4.19 AWB locus（配本模组实测 `unitGain`）与 AWB 时间平滑参数（`speed: 0.15` / `greyThreshold: 0.10`，实测红增益波动 CV 由 3.12% 降至 0.99%，蓝线缆色彩还原正确）；4.19 CCM 候选**已做真机 A-B-A 测试**（饱和度提升但灰区偏品红、锐度与快门间色彩一致性下降），故不作默认（详见[相机专项报告 10.4 节](Documentation/dandelion/camera-4p19-alignment.md)）；CPU 模式下不支持数码变焦（`maxZoom=1.0`）与 AF/AE 区域选择（点按测光在 App 内安全回退）；13MP 预览受 CPU 解拜耳开销约 6–7 fps（JPEG 与硬件出流正常）；主摄仅支持手动对焦（`AF_MODE_OFF` + `LENS_FOCUS_DISTANCE`），无自动 CDAF 算法 |
 | GPU | ✅ | 闭源 PowerVR DDK（`pvrsrvkm.ko` / `pvr7_compat.ko`）在严格保持 GPU ABI 的前提下正常加载与渲染 |
 | GNSS 定位芯片与框架 | ⚠️ | `gps_drv` 内核模块、`/dev/stpgps`、WMT GPS 供电与外部 LNA（GPIO91）均已真机打通；芯片固件完整下发后输出 1 Hz 原始测量（`FE29` CRC 零错误），AOSP GNSS AIDL v2 HAL 与 `LocationManager` 星况回调已持久运行，断开桥即自动下电。室内深处 C/N0 约 20–28 dB-Hz，坐标解算依赖靠窗/室外信号几何（不注入假定位）。**注意 Android 13 后台定位节流**：App 退后台后 1 s 请求会被系统改为 30 分钟（`{bg}` 节流），定位测试须在 `--ez gnss_test true`（不开相机）前台模式下进行；详见[GNSS 专项报告](Documentation/dandelion/gnss-alignment.md) |
-| MicroSD 卡槽 | ⚠️ | 内核 `MMC_MTK` 与 DT 节点、卡检测 GPIO 和供电 regulator 已配置就绪；因测试时未插入存储卡，未做文件系统挂载实测 |
+| MicroSD 卡槽 | ✅ | 内核 `MMC_MTK` + 58.6 GiB SDXC 卡真机以 **UHS-I SDR104 / 4-bit / 1.8V** 枚举；补齐 4.19 同款 `CONFIG_EXFAT_FS=y`/`NLS_UTF8=y` 与 `/vendor/etc/fstab.redroid` `voldmanaged`（仅匹配 `11240000.mmc` 卡槽，绝不匹配 eMMC `11230000.mmc`）后，原生 `vold` 自动跑 `fsck.exfat` 并把 exFAT 主分区挂载到 `/storage/<UUID>`（FUSE 对 App 可见，`mountFlags=VISIBLE_FOR_WRITE`），跨冷重启验证通过；详见 [MicroSD/exFAT 专项报告](Documentation/dandelion/microsd-exfat-alignment.md) |
 | 红外发射 | ❌ 无硬件 | 经实机确认本机**没有红外发射器（无 IR LED）**。早期 `/dev/lirc0` 仅验证了 GPIO90 PWM 波形，正式分支已移除 `pwm-ir-tx` 设备树节点、红外 HAL 与 `consumerir` 声明 |
 | 指纹识别 | ❌ 无硬件 | 经实机 SPI0 探测（MISO 恒 `0xFF`）与用户确认，本机**未装配 Goodix 指纹模组**（4.19 DT 中的节点属多 SKU 共用模板），正式关闭该项 |
 | 加速度/陀螺仪/光感/距离传感器 | 🚧 未移植 | 原厂 4.19 经 SCP 协处理器私有总线 + Nanohub 固件采样（`ACCELHUB`/`ALSPSHUB`/`NANOHUB_MTK_IPI`），物理芯片不挂在 AP I2C 上；主线 7.3.8 无对应 SCP IPI/Nanohub 栈 |
@@ -135,6 +135,8 @@ KBUILD_BUILD_VERSION=930 bash scripts/dandelion/build.sh /root/src/dandelion-out
 - 同树内核模块：含 `drivers/staging/mtk-connectivity/` 下的 WMT/Wi-Fi/BT/GNSS `.ko` 及 `mt6357-auxadc.ko` 等。
 
 `configs/dandelion-7.3.8.config` 为真机验证过的 `.config` 基线（`build.sh` 每次构建都会将其复制到输出目录并执行 `olddefconfig`）。
+
+**外置 SD 卡 / exFAT**：内核基线已含 4.19 同款 `CONFIG_EXFAT_FS=y`、`CONFIG_NLS_UTF8=y`；若需 Android 原生 `vold` 开机自动把 SD 卡 exFAT 分区挂载到 `/storage/<UUID>`（不碰 `/system`、不匹配 eMMC），可在 root 下执行 `tools/microsd/install_sd_fstab.sh` 后正常重启（详见 [MicroSD/exFAT 专项报告](Documentation/dandelion/microsd-exfat-alignment.md)）。
 
 ---
 

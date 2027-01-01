@@ -252,3 +252,4 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 - 测量方法：`dumpsys media.camera` 的 `Frames produced` 差值除以 5.3 s 采样窗口（精确 `date +%s%N` 时间戳）；全程后摄，前摄 `4-003f` `suspended`、后摄 `2-0020` `active`，无 `libcamera:E` 错误。
 - 线程级 CPU（`/proc/<provider>/task/*/stat` 求和）：`threads=4` 时 LiveView 约 249%（DebayerCpu 4 线程约 187%）、Open Camera 约 290%（DebayerCpu 约 268%）；`threads=8` 时 LiveView 约 345%（DebayerCpu 8 线程各约 50%，合计约 281%）、Open Camera 约 446%（DebayerCpu 合计约 419%）。8 线程仍留有余量且预览更流畅，故采用 `threads: 8`。
 - 早期报告（`alignment-930-test-report.md` / `alignment-930-overview.md`）中 `threads: 4` 的省电记录是历史状态；在 CPU 软 ISP 全分辨率解拜耳场景下 8 线程预览帧率更高，本配置为当前默认。
+- 更新后 `configs/configuration.yaml` SHA-256：`f4b5e94453838a81cd0481dfedb7fb757f5af42e3898f9a2f1c051cd2a5eabe5`（旧 `threads: 4` 为 `c530b2ac...`）。

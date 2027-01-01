@@ -1,0 +1,12 @@
+# zz930 runtime performance tuning (7.3.8 kernel): ZRAM 2GiB swap + VM/TCP sysctls.
+# Triggered after Android boot completes (same proven vendor trigger as zz930-liveview.rc).
+service zz930perftuning /system/bin/sh /vendor/bin/zz930-perf-tuning.sh
+    user root
+    group root
+    class late_start
+    disabled
+    oneshot
+    stdio_to_kmsg
+
+on property:sys.boot_completed=1
+    start zz930perftuning

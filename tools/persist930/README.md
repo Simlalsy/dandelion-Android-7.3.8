@@ -10,7 +10,7 @@
 |---|---|
 | `persist_device.py` | 主控：`--status` 只读状态；`--apply` 写入 p41 并刷持久 #930 boot 到 p33；`--rollback`（**已内置写盘前只读预演，若残留未知文件会在零写入 p41 的状态下中止，单独执行前请先跑 `rollback_all.py` 清理上层 drop-in**）；`--boot-android` / `--normal-reboot` / `--to-recovery` 等。 |
 | `adb_session.py` | 无个人路径/序列号的 adb 会话辅助：恢复模式 transport 选择、stock r48 recovery 身份守卫、root shell via stdin。`persist_device.py` 不再导入 `run930`。 |
-| `rollback_all.py` | 一键完整回滚：在 Android 时先卸载 LiveView 并热重启到 Recovery；**先做全局零写入预检**（`hostapd`、feature XML、Thermal HAL 与 cpuset/cgroup vendor JSON 若有修改/符号链接在写任何字节前中止）；随后执行统一相机层清理（manifest → 受 `pre_lists`/`preserved_rels` 保护的全量已知相机文件清扫）→ 清理受管 SD `fstab` → 清理精确 SHA 匹配的 `hostapd` 与 feature XML → 调用带内部零写入预检的 `pd.rollback()` 恢复基础层并刷回 `#219` boot。 |
+| `rollback_all.py` | 一键完整回滚：在 Android 时先卸载 LiveView 并热重启到 Recovery；**先做全局零写入预检**（`hostapd`、feature XML、Thermal HAL、cpuset/cgroup vendor JSON 与 perf-tuning drop-in 若有修改/符号链接在写任何字节前中止）；随后执行统一相机层清理（manifest → 受 `pre_lists`/`preserved_rels` 保护的全量已知相机文件清扫）→ 清理受管 SD `fstab` → 清理精确 SHA 匹配的 `hostapd` 与 feature XML → 调用带内部零写入预检的 `pd.rollback()` 恢复基础层并刷回 `#219` boot。 |
 | `verify_persist.py` | 只读健康核验：对手机上的持久文件逐个 `sha256sum`，与本地 PC 工件/状态中的记录比较，同时核对 p33 boot SHA 与 p2 recovery SHA；不写手机。 |
 | `robust_adb_reboot.py` | Android 内通过 `/vendor/bin/zz930-reboot-android` 热重启后，自动修复 Windows 上 UDC rebind 导致的 adb 掉线并等待 `sys.boot_completed=1`。 |
 | `camhal_layer.py` | 相机层清理（`rollback_camera_layer`/`rollback_known_dropins`/`rollback_from_p41_manifest`）：清理全部已知相机文件（含 `dandelion-camera.xml`、provider `bin/hw` 二进制、`android.hardware.camera.xml`、`uncalibrated.yaml` 与 `gc5035` 三件套），绝不触碰预存在于 `pre_lists` 或 manifest 恢复的文件。 |
@@ -19,6 +19,7 @@
 
 - `thermal_layer.py`：真实热区 Thermal HAL 层清理（`precheck_thermal_layer` 纳入全局零写入预检；`rollback_thermal_layer` 在 `pd.rollback()` 前恢复 stock `android.hardware.thermal@2.0-service.rc`（SHA `cec6b703...`）并删除 `/vendor/bin/zz930-thermal-service`；遇到修改/非受管 SHA/符号链接在写盘前 fail-closed 中止）。对应安装/回滚/沙箱测试见 `userspace/hal/thermal/`。
 - `cpuset_cgroup_layer.py`：cgroup v2 cpuset 调度隔离 vendor 覆盖层清理（管理 `vendor/etc/cgroups.json` 与 `vendor/etc/task_profiles.json` 两个全新文件；`precheck_cpuset_cgroup_layer` 纳入全局零写入预检，`rollback_cpuset_cgroup_layer` 在 `pd.rollback()` 前仅删除精确 SHA 匹配且非符号链接的受管文件，发现任一被修改/非普通文件时在任何写脚本发出前抛 `ValueError` 零写入中止）。
+- `perf_tuning_layer.py`：运行时性能调优层清理（管理 `vendor/bin/zz930-perf-tuning.sh` 与 `vendor/etc/init/zz930-perf-tuning.rc` 两个全新文件；`precheck_perf_tuning_layer` 纳入全局零写入预检，`rollback_perf_tuning_layer` 在 `pd.rollback()` 前仅删除精确 SHA 匹配且非符号链接的受管文件，发现任一被修改/非普通文件时在任何写脚本发出前抛 `ValueError` 零写入中止；含 10 项离线单元测试）。对应安装/回滚/沙箱测试见 `userspace/perf-tuning/`。
 `persist_files/` 包含：`zz930hal.rc`、`zz930hal-prep.sh`（含 torch LED `0:1047 0660` 与背光 `0:1000 0664` 权限块，无 `rmmod`）、`zz930-liveview.rc`、`zz930-liveview-start.sh`（启动时授予 CAMERA、ACCESS_FINE_LOCATION、ACCESS_COARSE_LOCATION，保留 `appops ... RECORD_AUDIO deny`，设置 `stay_on_while_plugged_in=0` 与 60s 正常息屏超时；**不强制亮屏、不自动拉起 LiveView 预览**，避免后台空转耗电）、`zz930-gnss.rc`、`zz930-gnss.xml`、`android.hardware.location.gps.xml`、`zz930-light.xml`、`zz930-lights.rc`、`zz930-vibrator.rc`、`zz930-vibrator.xml`、`zz930-reboot-android`、`zz930-reboot-recovery`、WPA supplicant 配置 `wpa_supplicant.rc`、`wpa_supplicant_930hal.conf`、`libwifi-hal-dandelion.xml`、`android.hardware.bluetooth_le.xml`、`android.hardware.wifi.supplicant.xml`。振动 `.rc/.xml` 的权威副本由 HAL 子目录维护，这里是同内容的引用副本以保持自洽。
 
 ## 2. 安全红线（代码中保留的守卫）

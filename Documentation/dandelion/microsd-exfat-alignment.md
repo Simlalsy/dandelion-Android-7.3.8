@@ -60,7 +60,7 @@ CONFIG_EXFAT_FS=y
 
 ### 3.1 内核 `.config`
 
-`configs/dandelion-7.3.8.config` 新增/更新（SHA-256 为 `ef44cc3d13e3c377fee9b6708e06a32dd51ad67d1a97d89c13cf3220e574e9a7`）：
+`configs/dandelion-7.3.8.config` 新增/更新（当时 SHA-256 为 `ef44cc3d13e3c377fee9b6708e06a32dd51ad67d1a97d89c13cf3220e574e9a7`；后续 feat738 在此基础上纯增量开启 BBR/FQ/FQ-CoDel/CAKE/BFQ/ZSTD zram 并更新为 `81500ceb...`，见 `kernel-7.3.8-feature-enhancements.md`）：
 
 ```text
 CONFIG_EXFAT_FS=y

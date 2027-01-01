@@ -22,6 +22,12 @@ logp() {
 
 logp "PREP_START uptime=$(cut -d' ' -f1 /proc/uptime)"
 
+# Force SoftAP interface selection to dedicated AP interface ap0 (not STA wlan0)
+if [ -z "$(getprop ro.vendor.wifi.sap.interface)" ]; then
+    setprop ro.vendor.wifi.sap.interface ap0
+fi
+logp "PREP_SAP_IFACE prop=$(getprop ro.vendor.wifi.sap.interface)"
+
 if [ -e /sys/class/leds/sy7803:torch/brightness ]; then
     chown 0:1047 /sys/class/leds/sy7803:torch/brightness 2>&1 || true
     chmod 0660 /sys/class/leds/sy7803:torch/brightness 2>&1 || true

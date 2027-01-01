@@ -24,7 +24,7 @@
 | 振动马达 | **已持久** | 自研精简 AIDL `IVibrator/default` 驱动内核 `regulator-haptic` 的 `FF_RUMBLE`。50ms 请求回调历时 51ms；闭环后 45ms 请求实测 `elapsed=45ms cb=1`；归档最终回归 500ms 请求 `dur=500 mag=55704 ok=1 → timerComplete elapsed=503ms cb=1`（120ms 请求亦为 120ms）。到时自动断电、0 崩溃。 |
 | 屏幕背光 | **已持久** | 自研 AIDL `ILights/default`（`BACKLIGHT`）把系统亮度线性映射到 `0..2047` 写 `/sys/class/backlight/14014000.dsi.0/brightness`。设置 `40→321`、`200→1605`、恢复 `255→2047`，`dumpsys lights` 显示 AIDL 服务在线。 |
 | 充电与电量 | **已持久（内核内建）** | `bq256xx_charger` 驱动 `bq25601`（`i2c-5 0x6b`）并修正 VINDPM；MT6357 电量计 `CHARGE_COUNTER` 补丁。`dumpsys battery`：`status:2` 充电、`health:2`、库仑计数非负、电压/温度正常。 |
-| Wi-Fi | **已持久** | 64 位开源 `libwifi-hal-dandelion.so` + AOSP 13 `wpa_supplicant` AIDL `ISupplicant/default`。开机自启并自动连接已保存或开放 AP，扫描 8+ BSS，网关 ping 0% 丢包；实测多保存 AP 环境自动重选，支持断流重连与热重启后恢复。 |
+| Wi-Fi / SoftAP | **已持久** | 64 位开源 `libwifi-hal-dandelion.so` + AOSP 13 `wpa_supplicant` AIDL `ISupplicant/default`：开机自启并自动连接已保存 AP，扫描 8+ BSS，网关 ping 0% 丢包。另支持 AOSP 13 AIDL `hostapd` 在 `ap0` 开 SoftAP 热点（`ro.vendor.wifi.sap.interface=ap0`），跨重启启停、nl80211 信标读回与 Tethering IP 验证通过（见 [Wi-Fi SoftAP 专项报告](wifi-softap-alignment.md)）。 |
 | 蓝牙（经典 + BLE） | **已持久** | 以源码加固的 AOSP `btlinux`（HIDL `bluetooth@1.1`）替换模拟器 `.sim`，真硬件控制器开机自动 `state: ON`（自设本地地址 `22:67:65:00:00:43`）。搜索到周边设备（本文脱敏为 `<NEIGHBOR_DEVICE>`），开关循环 0 崩溃、`Bluetooth crashed 0 times`，支持关闭后再开与热重启恢复。 |
 | 主摄 hi1337 | **已持久** | 内核 `hi1337` + CSI1→SENINF3 修正 + CAMSV `IMGO_XSIZE` 修复 + 纯开源 `libcamera` simple pipeline / CPU `ipa_soft_simple` 3A。稳定 30fps 预览、1280×960 与 2096×1560 JPEG；20 分钟 soak 35,808 帧、10 分钟 29.69fps，均 `errors=0 recover=0`；`LiveView` 开机预授非音频权限（功耗治理后不自动拉起预览、不强制常亮屏），手动打开后 30fps、退后台释放相机、回前台自动恢复。 |
 | 手电筒/闪光灯 | **已持久** | libcamera HAL `set_torch_mode` 写 `/sys/class/leds/sy7803:torch/brightness`（GPIO150），通过 `torch_mode_status_change` 回报；`CameraService` 报 `Has a flash unit: true`，亮灭回调与状态一致。 |
@@ -105,7 +105,7 @@
 | `userspace/hal/gnss/` | GNSS 框架 AIDL `IGnss/default` v2 服务源码 `zz930_gnss.cpp` 与持久配置 `zz930-gnss.rc`、`zz930-gnss.xml`、`android.hardware.location.gps.xml`；接收回环口真实 `LOC` 后投递 `gnssLocationCb` 并周期上报星况，绝不假注入位置（坐标解算由 `userspace/gnss/` PC 端开源工具完成）。 |
 | `userspace/apps/liveview/` | `LiveView`（`com.dandelion.liveview`）源码：仅申请 `CAMERA`、`VIBRATE`、`ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`（`RECORD_AUDIO` 保持 `deny`、无红外权限）；固定 `content-desc` 按钮 `btn_shutter`/`btn_torch`/`btn_flash`/`btn_zoom`/`btn_res`/`btn_vib`，有对焦马达时显示 `btn_focus`、双摄时显示 `btn_switch_camera`；支持 `--ez gnss_test true` 不打开相机的前台 GNSS 订阅测试模式。 |
 | `userspace/gnss/` | PC 主机 GNSS 工具：`gnss_live_gnss_only.py`（推荐，前台 `gnss_test` 订阅、多求解器交叉验证、结束绝不重拉相机而是熄屏下电）、`gnss_live_agps_feed.py`、`gnss_live_feed.py`、`gnss_tcp_client.py`、固件哈希提取工具 `extract_gps_fw.py`、自测试 `test_gnss_tools.py`，以及设备端桥源码 `gps_bridge.c`（900 s 会话上限）。 |
-| `tools/persist930/` | 持久化/核验/回滚工具：`persist_device.py`、`rollback_all.py`（先回滚相机层再回滚基础层）、`verify_persist.py`、`camhal_layer.py`（相机层回滚，支持 `p41` manifest 与已知 drop-in 精准回滚）、`adb_session.py`、`robust_adb_reboot.py`、`persist_files/`（文本持久文件源）。 |
+| `tools/persist930/` | 持久化/核验/回滚工具：`persist_device.py`、`rollback_all.py`（先回滚相机层再回滚基础层）、`verify_persist.py`、`camhal_layer.py`（相机层回滚，支持 `p41` manifest 与已知 drop-in 精准回滚）、`hostapd_layer.py`（SoftAP `hostapd` drop-in 回滚前 SHA 核验与清理）、`adb_session.py`、`robust_adb_reboot.py`、`persist_files/`（文本持久文件源）。 |
 | `Documentation/dandelion/` | 本总览、专项报告（`camera-4p19-alignment.md`、`front-camera-gc5035-alignment.md`、`power-charging-4p19-alignment.md`、`gnss-alignment.md`）以及 `alignment-930-test-report.md`（原始测试证据与历史修订快照）。 |
 
 ## 5. 构建、部署与回滚安全须知

@@ -503,5 +503,113 @@ class SdFstabRollbackTest(unittest.TestCase):
 SD_TARGET_LITERAL = "vendor/etc/fstab.redroid"
 
 
+
+class HostapdLayerRollbackTest(unittest.TestCase):
+    def setUp(self):
+        import hostapd_layer as hap
+        self.hap = hap
+        self.rels = [hap.HOSTAPD_BIN_REL, hap.HOSTAPD_RC_REL, hap.HOSTAPD_XML_REL]
+
+    def _all_absent(self):
+        return {r: ("absent", None) for r in self.rels}
+
+    def _all_regular_match(self):
+        return {r: ("regular", self.hap.HOSTAPD_MANAGED_SHA256[r]) for r in self.rels}
+
+    def _fake_pd(self, responses):
+        hap_ref = self.hap
+
+        class FakePD:
+            def __init__(self):
+                self.bodies = []
+
+            def check(self, cond, msg=""):
+                if not cond:
+                    raise RuntimeError(msg)
+
+            def p41_mount_script(self, body):
+                return body
+
+            def run_rec_script(self, t, script, timeout=60):
+                self.bodies.append(script)
+                return responses[len(self.bodies) - 1]
+
+        return FakePD()
+
+    def test_plan_all_absent_returns_empty(self):
+        rm = self.hap.plan_hostapd_removal(self._all_absent())
+        self.assertEqual(rm, [])
+
+    def test_plan_partial_matching_removes_only_matching(self):
+        st = self._all_absent()
+        st[self.rels[1]] = ("regular", self.hap.HOSTAPD_MANAGED_SHA256[self.rels[1]])
+        rm = self.hap.plan_hostapd_removal(st)
+        self.assertEqual(rm, [self.rels[1]])
+
+    def test_modified_or_symlink_raises_without_write_scripts(self):
+        # Probe returns one modified file -> ValueError before 2nd (write) script is sent
+        st_out = (
+            "P41_MOUNT_SESSION_OK\n"
+            f"HAP_ST 0 REG {self.hap.HOSTAPD_MANAGED_SHA256[self.rels[0]]}\n"
+            "HAP_ST 1 REG " + "f" * 64 + "\n"
+            "HAP_ST 2 ABSENT\n"
+        )
+        fake = self._fake_pd([st_out, "P41_MOUNT_SESSION_OK\nHAP_ALL_REMOVED\n"])
+        with self.assertRaises(ValueError):
+            self.hap.rollback_hostapd_dropins(fake, object())
+        self.assertEqual(len(fake.bodies), 1, "must not send any write script when modified file detected")
+        self.assertNotIn("rm -f", fake.bodies[0])
+
+        # Symlink/nonregular also raises before write
+        st_out2 = st_out.replace("REG " + "f" * 64, "NONREG")
+        fake2 = self._fake_pd([st_out2, ""])
+        with self.assertRaises(ValueError):
+            self.hap.rollback_hostapd_dropins(fake2, object())
+        self.assertEqual(len(fake2.bodies), 1)
+
+    def test_all_absent_returns_absent_with_one_readonly_probe(self):
+        st_out = "P41_MOUNT_SESSION_OK\nHAP_ST 0 ABSENT\nHAP_ST 1 ABSENT\nHAP_ST 2 ABSENT\n"
+        fake = self._fake_pd([st_out])
+        self.assertEqual(self.hap.rollback_hostapd_dropins(fake, object()), "absent")
+        self.assertEqual(len(fake.bodies), 1)
+        self.assertNotIn("rm -f", fake.bodies[0])
+
+    def test_all_matching_removed_two_phase_with_sha_recheck(self):
+        b = self.hap.HOSTAPD_BIN_REL
+        st_out = (
+            "P41_MOUNT_SESSION_OK\n"
+            f"HAP_ST 0 REG {self.hap.HOSTAPD_MANAGED_SHA256[self.rels[0]]}\n"
+            f"HAP_ST 1 REG {self.hap.HOSTAPD_MANAGED_SHA256[self.rels[1]]}\n"
+            f"HAP_ST 2 REG {self.hap.HOSTAPD_MANAGED_SHA256[self.rels[2]]}\n"
+        )
+        fake = self._fake_pd([
+            st_out,
+            f"P41_MOUNT_SESSION_OK\nHAP_RM_OK {self.rels[0]}\nHAP_RM_OK {self.rels[1]}\nHAP_RM_OK {self.rels[2]}\nHAP_ALL_REMOVED\n",
+        ])
+        self.assertEqual(self.hap.rollback_hostapd_dropins(fake, object()), "removed")
+        self.assertEqual(len(fake.bodies), 2)
+        self.assertIn('rm -f "$f"', fake.bodies[1])
+        self.assertIn("sha256sum", fake.bodies[1])
+        self.assertIn(self.rels[2], fake.bodies[1])
+
+    def test_missing_remove_confirm_fails_closed(self):
+        st_out = (
+            "P41_MOUNT_SESSION_OK\n"
+            f"HAP_ST 0 REG {self.hap.HOSTAPD_MANAGED_SHA256[self.rels[0]]}\n"
+            "HAP_ST 1 ABSENT\nHAP_ST 2 ABSENT\n"
+        )
+        fake = self._fake_pd([st_out, "P41_MOUNT_SESSION_OK\n"])  # missing HAP_ALL_REMOVED
+        with self.assertRaises(RuntimeError):
+            self.hap.rollback_hostapd_dropins(fake, object())
+
+    def test_rollback_all_calls_hostapd_before_base_pd_rollback(self):
+        import ast
+        ra = Path(__file__).resolve().parent / "rollback_all.py"
+        src = ra.read_text(encoding="utf-8")
+        self.assertIn("hap.rollback_hostapd_dropins(pd, t)", src)
+        self.assertLess(src.index("hap.rollback_hostapd_dropins(pd, t)"), src.index("\n    pd.rollback()"))
+        ast.parse(src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

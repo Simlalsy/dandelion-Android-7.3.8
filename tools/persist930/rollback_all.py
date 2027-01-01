@@ -10,11 +10,13 @@ Run on the PC with working adb. Order:
      still rolled back cleanly. Pass --skip-camera to force-skip it.
   4) microSD fstab: remove /vendor/etc/fstab.redroid on p41 ONLY when its content matches our
      exact managed SD line (preserves user-modified/symlink files; safe with stock #219).
-  5) base persist layer: persist_device.rollback() restores libwifi-hal.so & sim.rc,
+  5) SoftAP hostapd drop-ins: remove only exact SHA-256-matching hostapd binary/.rc/VINTF XML drop-ins on p41
+     before base rollback (raises before any write if modified/non-regular so p41 is never half-mutated).
+  6) base persist layer: persist_device.rollback() restores libwifi-hal.so & sim.rc,
      removes the #930 Wi-Fi/BT/vibrator/LiveView/GNSS/lights drop-ins, verifies exact
      pre_lists & protected SHAs, flashes #219 boot with full 64MiB readback and checks
      recovery p2 was never touched.
-  6) optionally boot into Android on #219 (--boot-android).
+  7) optionally boot into Android on #219 (--boot-android).
 
 No serial or personal path is hardcoded: target selection uses DAND_SERIAL or the
 sole online adb device; local artifacts come from --work-dir / DAND_WORK_DIR.
@@ -29,6 +31,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import persist_device as pd  # noqa: E402
 import camhal_layer as cam  # noqa: E402
+import hostapd_layer as hap  # noqa: E402
 
 
 def main():
@@ -86,6 +89,9 @@ def main():
 
     sd_fstab_status = cam.remove_managed_sd_fstab(pd, t)
     print(f"[rollback_all] SD fstab cleanup status: {sd_fstab_status}", flush=True)
+
+    hap_status = hap.rollback_hostapd_dropins(pd, t)
+    print(f"[rollback_all] SoftAP hostapd drop-in cleanup status: {hap_status}", flush=True)
 
     pd.rollback()
     print("ROLLBACK_ALL_COMPLETE: p41 restored to pre-#930 snapshot and boot restored to #219 (11f5f65d...)", flush=True)

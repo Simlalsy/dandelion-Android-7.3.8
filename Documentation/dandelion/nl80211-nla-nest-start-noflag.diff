@@ -1,0 +1,288 @@
+--- /root/src/swarm/cam-backups/nl80211-nla-noflag/nl80211.c.orig	2027-01-02 04:44:35.827564402 +0800
++++ /root/src/swarm/day930-align/src/net/wireless/nl80211.c	2027-01-02 04:46:02.363316394 +0800
+@@ -2713,12 +2713,12 @@
+ 	    !rdev->wiphy.iftype_akm_suites)
+ 		return 0;
+ 
+-	nested = nla_nest_start(msg, NL80211_ATTR_IFTYPE_AKM_SUITES);
++	nested = nla_nest_start_noflag(msg, NL80211_ATTR_IFTYPE_AKM_SUITES);
+ 	if (!nested)
+ 		return -ENOBUFS;
+ 
+ 	for (i = 0; i < rdev->wiphy.num_iftype_akm_suites; i++) {
+-		nested_akms = nla_nest_start(msg, i + 1);
++		nested_akms = nla_nest_start_noflag(msg, i + 1);
+ 		if (!nested_akms)
+ 			return -ENOBUFS;
+ 
+@@ -2751,7 +2751,7 @@
+ 	    !rdev->wiphy.tid_config_support.peer)
+ 		return 0;
+ 
+-	supp = nla_nest_start(msg, NL80211_ATTR_TID_CONFIG);
++	supp = nla_nest_start_noflag(msg, NL80211_ATTR_TID_CONFIG);
+ 	if (!supp)
+ 		return -ENOSPC;
+ 
+@@ -2796,20 +2796,20 @@
+ 
+ 	num_freq_ranges = rdev->wiphy.sar_capa->num_freq_ranges;
+ 
+-	sar_capa = nla_nest_start(msg, NL80211_ATTR_SAR_SPEC);
++	sar_capa = nla_nest_start_noflag(msg, NL80211_ATTR_SAR_SPEC);
+ 	if (!sar_capa)
+ 		return -ENOSPC;
+ 
+ 	if (nla_put_u32(msg, NL80211_SAR_ATTR_TYPE, rdev->wiphy.sar_capa->type))
+ 		goto fail;
+ 
+-	specs = nla_nest_start(msg, NL80211_SAR_ATTR_SPECS);
++	specs = nla_nest_start_noflag(msg, NL80211_SAR_ATTR_SPECS);
+ 	if (!specs)
+ 		goto fail;
+ 
+ 	/* report supported freq_ranges */
+ 	for (i = 0; i < num_freq_ranges; i++) {
+-		sub_freq_range = nla_nest_start(msg, i + 1);
++		sub_freq_range = nla_nest_start_noflag(msg, i + 1);
+ 		if (!sub_freq_range)
+ 			goto fail;
+ 
+@@ -2840,7 +2840,7 @@
+ 	if (!wiphy->mbssid_max_interfaces)
+ 		return 0;
+ 
+-	config = nla_nest_start(msg, NL80211_ATTR_MBSSID_CONFIG);
++	config = nla_nest_start_noflag(msg, NL80211_ATTR_MBSSID_CONFIG);
+ 	if (!config)
+ 		return -ENOBUFS;
+ 
+@@ -2869,7 +2869,7 @@
+ 	struct nlattr *radio, *freq;
+ 	int i;
+ 
+-	radio = nla_nest_start(msg, idx);
++	radio = nla_nest_start_noflag(msg, idx);
+ 	if (!radio)
+ 		return -ENOBUFS;
+ 
+@@ -2889,7 +2889,7 @@
+ 	for (i = 0; i < r->n_freq_range; i++) {
+ 		const struct wiphy_radio_freq_range *range = &r->freq_range[i];
+ 
+-		freq = nla_nest_start(msg, NL80211_WIPHY_RADIO_ATTR_FREQ_RANGE);
++		freq = nla_nest_start_noflag(msg, NL80211_WIPHY_RADIO_ATTR_FREQ_RANGE);
+ 		if (!freq)
+ 			goto nla_put_failure;
+ 
+@@ -2925,7 +2925,7 @@
+ 	if (!wiphy->n_radio)
+ 		return 0;
+ 
+-	radios = nla_nest_start(msg, NL80211_ATTR_WIPHY_RADIOS);
++	radios = nla_nest_start_noflag(msg, NL80211_ATTR_WIPHY_RADIOS);
+ 	if (!radios)
+ 		return -ENOBUFS;
+ 
+@@ -3013,7 +3013,7 @@
+ {
+ 	struct nlattr *nan_caps;
+ 
+-	nan_caps = nla_nest_start(msg, NL80211_ATTR_NAN_CAPABILITIES);
++	nan_caps = nla_nest_start_noflag(msg, NL80211_ATTR_NAN_CAPABILITIES);
+ 	if (!nan_caps)
+ 		return -ENOBUFS;
+ 
+@@ -3435,7 +3435,7 @@
+ 		if (rdev->wiphy.n_addresses > 1) {
+ 			void *attr;
+ 
+-			attr = nla_nest_start(msg, NL80211_ATTR_MAC_ADDRS);
++			attr = nla_nest_start_noflag(msg, NL80211_ATTR_MAC_ADDRS);
+ 			if (!attr)
+ 				goto nla_put_failure;
+ 
+@@ -3520,7 +3520,7 @@
+ 			struct nlattr *nested;
+ 			u32 parsup = rdev->wiphy.bss_param_support;
+ 
+-			nested = nla_nest_start(msg, NL80211_ATTR_BSS_PARAM);
++			nested = nla_nest_start_noflag(msg, NL80211_ATTR_BSS_PARAM);
+ 			if (!nested)
+ 				goto nla_put_failure;
+ 
+@@ -4749,14 +4749,14 @@
+ 
+ 	if (wdev->valid_links) {
+ 		unsigned int link_id;
+-		struct nlattr *links = nla_nest_start(msg,
++		struct nlattr *links = nla_nest_start_noflag(msg,
+ 						      NL80211_ATTR_MLO_LINKS);
+ 
+ 		if (!links)
+ 			goto nla_put_failure;
+ 
+ 		for_each_valid_link(wdev, link_id) {
+-			struct nlattr *link = nla_nest_start(msg, link_id + 1);
++			struct nlattr *link = nla_nest_start_noflag(msg, link_id + 1);
+ 			struct cfg80211_chan_def chandef = {};
+ 			int ret;
+ 
+@@ -7892,7 +7892,7 @@
+ 		goto nla_put_failure;					\
+ 	} while (0)
+ 
+-	link_sinfoattr = nla_nest_start(msg, NL80211_ATTR_STA_INFO);
++	link_sinfoattr = nla_nest_start_noflag(msg, NL80211_ATTR_STA_INFO);
+ 	if (!link_sinfoattr)
+ 		goto nla_put_failure;
+ 
+@@ -7958,7 +7958,7 @@
+ 	PUT_LINK_SINFO(BEACON_LOSS, beacon_loss_count, u32);
+ 
+ 	if (link_sinfo->filled & BIT_ULL(NL80211_STA_INFO_BSS_PARAM)) {
+-		bss_param = nla_nest_start(msg,
++		bss_param = nla_nest_start_noflag(msg,
+ 					   NL80211_STA_INFO_BSS_PARAM);
+ 		if (!bss_param)
+ 			goto nla_put_failure;
+@@ -8001,7 +8001,7 @@
+ 		struct nlattr *tidsattr;
+ 		int tid;
+ 
+-		tidsattr = nla_nest_start(msg, NL80211_STA_INFO_TID_STATS);
++		tidsattr = nla_nest_start_noflag(msg, NL80211_STA_INFO_TID_STATS);
+ 		if (!tidsattr)
+ 			goto nla_put_failure;
+ 
+@@ -8014,7 +8014,7 @@
+ 			if (!tidstats->filled)
+ 				continue;
+ 
+-			tidattr = nla_nest_start(msg, tid + 1);
++			tidattr = nla_nest_start_noflag(msg, tid + 1);
+ 			if (!tidattr)
+ 				goto nla_put_failure;
+ 
+@@ -8056,7 +8056,7 @@
+ {
+ 	struct nlattr *sinfoattr, *bss_param;
+ 
+-	sinfoattr = nla_nest_start(msg, NL80211_ATTR_STA_INFO);
++	sinfoattr = nla_nest_start_noflag(msg, NL80211_ATTR_STA_INFO);
+ 	if (!sinfoattr)
+ 		return -EMSGSIZE;
+ 
+@@ -8149,7 +8149,7 @@
+ 	PUT_SINFO_U64(T_OFFSET, t_offset);
+ 
+ 	if (sinfo->filled & BIT_ULL(NL80211_STA_INFO_BSS_PARAM)) {
+-		bss_param = nla_nest_start(msg, NL80211_STA_INFO_BSS_PARAM);
++		bss_param = nla_nest_start_noflag(msg, NL80211_STA_INFO_BSS_PARAM);
+ 		if (!bss_param)
+ 			goto nla_put_failure;
+ 
+@@ -8191,7 +8191,7 @@
+ 		struct nlattr *tidsattr;
+ 		int tid;
+ 
+-		tidsattr = nla_nest_start(msg, NL80211_STA_INFO_TID_STATS);
++		tidsattr = nla_nest_start_noflag(msg, NL80211_STA_INFO_TID_STATS);
+ 		if (!tidsattr)
+ 			goto nla_put_failure;
+ 
+@@ -8204,7 +8204,7 @@
+ 			if (!tidstats->filled)
+ 				continue;
+ 
+-			tidattr = nla_nest_start(msg, tid + 1);
++			tidattr = nla_nest_start_noflag(msg, tid + 1);
+ 			if (!tidattr)
+ 				goto nla_put_failure;
+ 
+@@ -8515,11 +8515,11 @@
+ 	if (!is_valid_ether_addr(link_sinfo->addr))
+ 		return -EADDRNOTAVAIL;
+ 
+-	links = nla_nest_start(msg, NL80211_ATTR_MLO_LINKS);
++	links = nla_nest_start_noflag(msg, NL80211_ATTR_MLO_LINKS);
+ 	if (!links)
+ 		return -EMSGSIZE;
+ 
+-	link = nla_nest_start(msg, link_idx + 1);
++	link = nla_nest_start_noflag(msg, link_idx + 1);
+ 	if (!link)
+ 		goto nla_put_failure;
+ 
+@@ -20785,7 +20785,7 @@
+ 	nla_nest_end(msg, nest);
+ 
+ 	if (req->req.flags & NL80211_SCAN_FLAG_FREQ_KHZ) {
+-		nest = nla_nest_start(msg, NL80211_ATTR_SCAN_FREQ_KHZ);
++		nest = nla_nest_start_noflag(msg, NL80211_ATTR_SCAN_FREQ_KHZ);
+ 		if (!nest)
+ 			goto nla_put_failure;
+ 		for (i = 0; i < req->req.n_channels; i++) {
+@@ -21314,7 +21314,7 @@
+ 		int i = 1;
+ 		struct nlattr *nested;
+ 
+-		nested = nla_nest_start(msg, NL80211_ATTR_MLO_LINKS);
++		nested = nla_nest_start_noflag(msg, NL80211_ATTR_MLO_LINKS);
+ 		if (!nested)
+ 			goto nla_put_failure;
+ 
+@@ -21324,7 +21324,7 @@
+ 					  cr->links[link].bss->bssid :
+ 					  cr->links[link].bssid;
+ 
+-			nested_mlo_links = nla_nest_start(msg, i);
++			nested_mlo_links = nla_nest_start_noflag(msg, i);
+ 			if (!nested_mlo_links)
+ 				goto nla_put_failure;
+ 
+@@ -21420,7 +21420,7 @@
+ 		int i = 1;
+ 		struct nlattr *nested;
+ 
+-		nested = nla_nest_start(msg, NL80211_ATTR_MLO_LINKS);
++		nested = nla_nest_start_noflag(msg, NL80211_ATTR_MLO_LINKS);
+ 		if (!nested)
+ 			goto nla_put_failure;
+ 
+@@ -21430,7 +21430,7 @@
+ 					  info->links[link].bss->bssid :
+ 					  info->links[link].bssid;
+ 
+-			nested_mlo_links = nla_nest_start(msg, i);
++			nested_mlo_links = nla_nest_start_noflag(msg, i);
+ 			if (!nested_mlo_links)
+ 				goto nla_put_failure;
+ 
+@@ -21568,7 +21568,7 @@
+ 	    nla_put_u32(msg, NL80211_ATTR_IFINDEX, dev->ifindex))
+ 		goto nla_put_failure;
+ 
+-	links = nla_nest_start(msg, NL80211_ATTR_MLO_LINKS);
++	links = nla_nest_start_noflag(msg, NL80211_ATTR_MLO_LINKS);
+ 	if (!links)
+ 		goto nla_put_failure;
+ 
+@@ -21576,7 +21576,7 @@
+ 		struct nlattr *link;
+ 		int link_id = __ffs(link_mask);
+ 
+-		link = nla_nest_start(msg, link_id + 1);
++		link = nla_nest_start_noflag(msg, link_id + 1);
+ 		if (!link)
+ 			goto nla_put_failure;
+ 
+@@ -23696,7 +23696,7 @@
+ 			      NL80211_ATTR_PAD))
+ 		goto nla_put_failure;
+ 
+-	chan_attr = nla_nest_start(msg, NL80211_ATTR_NAN_CHANNEL);
++	chan_attr = nla_nest_start_noflag(msg, NL80211_ATTR_NAN_CHANNEL);
+ 	if (!chan_attr)
+ 		goto nla_put_failure;
+ 

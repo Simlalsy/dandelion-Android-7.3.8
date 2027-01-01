@@ -222,3 +222,27 @@ from **479%–490% to 81%–83%** (~80% after warm reboot), preview fps rose fro
 SCP accelerometer stack is absent so the app supplies rotation 90 instead of 0), 13MP JPEG EXIF Orientation
 is tag 6 and upright. Verified persistent across a 98.2 s graceful warm reboot into new `boot_id` with
 `p33`=`e8f3653a...`, `p2`=`4d39e59f...`, and `healthcheck_930.py` 14/14 `[PASS]`.
+
+## nl80211 NLA_F_NESTED 兼容修复（Wi-Fi RSSI / 链路速率真实上报）
+
+### 现象
+
+feat738 内核上 Wi-Fi 连接与 PNO 正常，但 Android 13 框架 `dumpsys wifi` 中 `mWifiInfo` 一直显示 `RSSI: -127, Link speed: -1Mbps`，`logcat` 每 ~3 秒出现一次 `wificond: Failed to get NL80211_ATTR_STA_INFO` 与 `WifiNl80211Manager: Invalid signal poll result from wificond`；而同机 `iw dev wlan0 link` / `iw dev wlan0 station get <BSSID>`（libnl 掩码）能正确显示 `signal: -18 dBm`、`tx bitrate: 65.0 MBit/s`、`rx bitrate: 1.0 MBit/s`，说明 gen4m 驱动和 nl80211 查询本身正常。
+
+### 根因
+
+1. Linux 7.3.8 `include/net/netlink.h` 中 `nla_nest_start()` 自动写入 `attrtype | NLA_F_NESTED (0x8000)`；`net/wireless/nl80211.c` 有 33 处输出路径（含 `NL80211_ATTR_STA_INFO`、`NL80211_STA_INFO_BSS_PARAM`、`NL80211_STA_INFO_TID_STATS`、MLO links 等）使用 `nla_nest_start()`，而扫描结果 `NL80211_ATTR_BSS` 等 79 处历史代码特意使用 `nla_nest_start_noflag()`（头文件注释明确该函数用于保持未设置 `NLA_F_NESTED` 的历史 API 向后兼容，故扫描与 PNO 不受影响）。
+2. Android 13 自带 `wificond` 的 `BaseNL80211Attr::GetAttributeImpl`（`system/connectivity/wificond/net/nl80211_attribute.cpp:77`）直接比较 `header->nla_type == attr_id`，未按 `NLA_TYPE_MASK (0x3fff)` 掩码；收到 `NL80211_ATTR_STA_INFO` 实际类型为 `0x802e`，与期望的 `0x002e` 不相等，判定属性缺失并返回失败（libnl 会掩码，所以 `iw` 正常）。
+
+### 修复
+
+- 在 `net/wireless/nl80211.c` 将全部 33 处 `nla_nest_start(` 替换为 `nla_nest_start_noflag(`（`nla_nest_start(` 33→0，`nla_nest_start_noflag(` 79→112），统一恢复 nl80211 历史线格式（与 4.19 兼容），不修改 wificond/框架/任何 Android 镜像。
+- 内核 `.config` 逐字节不变（SHA-256 `81500cebe1de456b32af73d0d71e9883ca2dee1295e4909c57956a6135542f64`），嵌入 DTB 不变（`a938838cd89f4565033955b353eee1c219e20a6f5594347b6d5c1080f3b94295`），UTS `7.3.8-userxd+` / `#930 SMP PREEMPT`、GPU/WMT 模块 ABI 与 vermagic 不变；统一 diff 见 [nl80211-nla-nest-start-noflag.diff](nl80211-nla-nest-start-noflag.diff)。
+- 新内核 `Image`：50,130,952 B，SHA-256 `d7964abd296bd245888b4dcb6d870a689a62e16f847b79925b028851ba2a3aab`；64 MiB `boot`：SHA-256 **`2a58190dd5db7f8c119a9a6af7759b0d29a20760a237a38ee37f5807b71e2b92`**（PC 工件 `orientation-work/trial930nlanoflag-boot.img`，ramdisk/tail/cmdline 与 #219/feat738 逐字节一致；写前完整 64 MiB 备份旧 feat738 `e8f3653a30202ef0498461512bc6d8ff6616849133803bbd1141bdd6f64f3cd5` 到 `orientation-work/p33_64m_backup_before_nla_noflag.img`）。
+
+### 真机验证（优雅热重启）
+
+- `zz930-reboot-android` 后 **102.0s** 回 `sys.boot_completed=1`；`p33` = `2a58190dd5db7f8c119a9a6af7759b0d29a20760a237a38ee37f5807b71e2b92`、`p2` = `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 不变。
+- GPU：`pvrsrvkm` + `pvr7_compat` 加载，`SurfaceFlinger` 报告 `GLES: Imagination Technologies, PowerVR Rogue GE8320, OpenGL ES 3.2 build 1.13@5776728`；WMT 模块 `wlan_drv_gen4m`/`wmt_chrdev_wifi`/`wmt_drv` 加载；相机 4 库 + `camera_hal.yaml` + `configuration.yaml` + `hi1337.yaml` 重启前后 SHA 逐字节一致，provider `running`、双摄 idle、VCM DAC=0。
+- Wi-Fi：`mWifiInfo` 显示 **`RSSI: -18, Link speed: 65Mbps, Tx Link speed: 65Mbps, Rx Link speed: 65Mbps`**（此前恒为 `RSSI: -127, Link speed: -1Mbps`），`score: 60`；清空 logcat 后唤醒采样 14s，`Failed to get NL80211_ATTR_STA_INFO` 计数为 **0**；网关 `192.168.10.1` ping 3/3（0% 丢包，平均 29.7ms）、`223.5.5.5` ping 3/3（0% 丢包，平均 46.8ms）；熄屏 PNO RRO 仍启用。
+- 蓝牙 `ON`；墓碑数保持 100（无新增）；测后 `mWakefulness=Asleep`、背光 0、`screen_brightness` 设置 50、`screen_off_timeout=60000`、`stay_on_while_plugged_in=0`；`tools/healthcheck_930.py` 使用 `--expect-boot-sha 2a58190dd5db7f8c119a9a6af7759b0d29a20760a237a38ee37f5807b71e2b92` 真机 **14/14 PASS**（`ALL_REQUIRED_CHECKS_PASSED`）。

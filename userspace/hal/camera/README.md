@@ -209,7 +209,7 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 
 ### 前置 GC5035 启用后的真机持久与干净构建验证（2027-01-01 真机实测）
 
-- 当前双摄持久内核 `boot` 分区 SHA-256 为 `e8f3653a30202ef0498461512bc6d8ff6616849133803bbd1141bdd6f64f3cd5`（feat738 内核，见 `Documentation/dandelion/kernel-7.3.8-feature-enhancements.md`；此前 exFAT 基线为 `425950a2...`），`recovery` 分区始终为 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 未改动。
+- 当前双摄持久内核 `boot` 分区 SHA-256 为 `2a58190dd5db7f8c119a9a6af7759b0d29a20760a237a38ee37f5807b71e2b92`（nl80211 `nla_nest_start_noflag` 兼容修复内核，见 `Documentation/dandelion/kernel-7.3.8-feature-enhancements.md`；此前 exFAT 基线为 `425950a2...`），`recovery` 分区始终为 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 未改动。
 - 重启后零手动 `insmod` / `chown`：前摄自动加载绑定、2 摄像头在线（`Front Orientation: 270` / `Back Orientation: 0`）；前摄预览 `live_fps_30`（`camsv2` 4s `done` 增量 124，`errors=0`），切换后摄 30 fps 且手动对焦 DAC `0/511/870` 精确、后摄 JPEG `286,773 B`（`valid=true`、`EXIF tag=1 fnum=2.2 focal=3.43`），再切回前摄仍 `live_fps_30`；关闭 App 后 VCM DAC 归 0、前摄进入 `suspended`、0 新增墓碑。
 - **当前补丁与手机持久运行库的精确对应关系（含第 13–18 项自动对焦 CDAF，干净全量编译 + 真机运行时 + 跨热重启持久验证）**：
   - `dandelion-libcamera.patch`：大小 **96,089 B**、31 个文件，SHA-256 **`85b7964e6c8a117af6c0b41c330d55af16593c0639a2c5e532addad240c14823`**（含 orient90：`camera_device.cpp` 中 `camera_hal.yaml` 显式 rotation 优先于驱动默认 0，`camera_hal.yaml` `rotation: 90`、并行 NV12 缩放及 PreviewFast 快速预览路径）；已独立核验纯上游 `8cc8d955` 应用该补丁后的 `src/` 与 `include/` 与干净构建树逐字节 **零差异**（补丁内不含任何 `DAND_` 调试打印语句）。

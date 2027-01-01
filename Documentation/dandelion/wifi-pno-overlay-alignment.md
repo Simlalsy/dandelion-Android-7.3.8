@@ -60,7 +60,7 @@ Redroid Android 13 + 7.3.8 内核下，Wi-Fi STA 在亮屏时连接正常；但�
 ### 4.3 回归与安全
 
 - `wificond` PID 全程不变（未崩溃），墓碑数量保持 100（无新增）；
-- `p33` SHA `e8f3653a30202ef0498461512bc6d8ff6616849133803bbd1141bdd6f64f3cd5`、`p2` SHA `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 未变化（仅 `/vendor/overlay` 新文件）；
+- `p33` SHA `e8f3653a30202ef0498461512bc6d8ff6616849133803bbd1141bdd6f64f3cd5`、`p2` SHA `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 未变化（仅 `/vendor/overlay` 新文件；本记录为 feat738 内核时期，随后已升级 nl80211 noflag 兼容内核，当前 boot SHA `2a58190dd5db7f8c119a9a6af7759b0d29a20760a237a38ee37f5807b71e2b92`）；
 - 测试结束已清理临时二进制 `supp_ctrl` 与 `/data/local/tmp/wpa_c_*`，手机保持 `Asleep`。
 
 ## 5. 持久化、回滚与已知非阻塞日志

@@ -58,6 +58,10 @@ def base_tree(root: Path):
         "vendor/bin/hw/android.hardware.gatekeeper@1.0-service",
         "vendor/lib64/libbase.so",
     ]
+    (root / "vendor/lib64/hw").mkdir(parents=True, exist_ok=True)
+    stock_hw = root / "vendor/lib64/hw/libbase-stock.so"
+    stock_hw.write_bytes(b"stock-hw-lib")
+    baseline.append("vendor/lib64/hw/libbase-stock.so")
     for rel in baseline:
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +217,11 @@ def apply_camera_dropins_to_fake_tree(root: Path):
         "vendor/bin/zz930-gc5035-load.sh": b"load",
         "vendor/lib/modules-930/gc5035.ko": b"gcko",
         "vendor/bin/zz930hal-prep.sh": b"cam-overwritten-prep",
+        "vendor/lib64/hw/android.hardware.camera.provider@2.4-impl.so": b"impl",
+        "vendor/etc/libcamera/ipa/simple/uncalibrated.yaml": b"unc",
+        "vendor/etc/vintf/manifest/dandelion-camera.xml": b"camxml",
+        "vendor/etc/permissions/android.hardware.camera.xml": b"camperm",
+        "vendor/bin/hw/android.hardware.camera.provider@2.4-service_64": b"camprov",
     }
     for rel, data in mapping.items():
         p = root / rel
@@ -693,6 +702,255 @@ class FeatureXmlLayerRollbackTest(unittest.TestCase):
         self.assertIn("fxl.rollback_feature_xmls(pd, t)", src)
         self.assertLess(src.index("fxl.rollback_feature_xmls(pd, t)"), src.index("\n    pd.rollback()"))
         ast.parse(src)
+
+
+
+class RollbackPreflightAndCameraCoverageTest(unittest.TestCase):
+    def test_camera_known_lists_cover_all_phone_orphans(self):
+        for rel in [
+            "vendor/etc/vintf/manifest/dandelion-camera.xml",
+            "vendor/etc/permissions/android.hardware.camera.xml",
+            "vendor/bin/hw/android.hardware.camera.provider@2.4-service_64",
+            "vendor/etc/libcamera/ipa/simple/uncalibrated.yaml",
+            "vendor/lib64/hw/android.hardware.camera.provider@2.4-impl.so",
+        ]:
+            self.assertIn(rel, cam.CAMERA_ONLY_REMOVE)
+        self.assertNotIn("vendor/lib64/hw", cam.CAMERA_RMDIR_DIRS)
+        # Deepest-first order for direct rmdir callers
+        counts = [d.count("/") for d in cam.CAMERA_RMDIR_DIRS]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+
+    def test_plan_known_dropins_respects_pre_lists_all_dirs_and_preserved_rels(self):
+        pre_lists = {
+            "PRE_PERMISSIONS": ["android.hardware.camera.xml"],
+            "PRE_VINTF_MANIFEST": ["dandelion-camera.xml"],
+            "PRE_LIB64": ["libcamera.so", "libcamera-base.so"],
+            "PRE_BIN_HW": ["android.hardware.camera.provider@2.4-service_64"],
+            "PRE_INIT": [],
+        }
+        preserved = {"vendor/lib64/hw/camera.redroid.so", "vendor/etc/libcamera/ipa/simple/gc5035.yaml"}
+        removes, _dirs = cam.plan_known_dropins(pre_lists, preserved_rels=preserved,
+                                                extra_rels=["vendor/lib/modules-930/gc5035.ko"])
+        self.assertNotIn("vendor/etc/permissions/android.hardware.camera.xml", removes)
+        self.assertNotIn("vendor/etc/vintf/manifest/dandelion-camera.xml", removes)
+        self.assertNotIn("vendor/lib64/libcamera.so", removes)
+        self.assertNotIn("vendor/lib64/libcamera-base.so", removes)
+        self.assertNotIn("vendor/bin/hw/android.hardware.camera.provider@2.4-service_64", removes)
+        self.assertNotIn("vendor/lib64/hw/camera.redroid.so", removes)
+        self.assertNotIn("vendor/etc/libcamera/ipa/simple/gc5035.yaml", removes)
+        self.assertIn("vendor/lib/modules-930/gc5035.ko", removes)
+        self.assertIn("vendor/bin/zz930-gc5035-load.sh", removes)
+
+    def test_pure_preflight_planner_problems(self):
+        pre_lists = {
+            "PRE_INIT": ["a.rc", pd.SIM_RC_REL.split("/")[-1]],
+            "PRE_VINTF_MANIFEST": ["v.xml"],
+            "PRE_PERMISSIONS": ["p.xml"],
+            "PRE_BIN_HW": [],
+            "PRE_LIB64": ["libbase.so"],
+        }
+        st = {"pre_lists": pre_lists, "prot_shas": {"vendor/bin/prot.sh": "h1"}}
+        base_blocks = {
+            "PREFCHK_INIT": sorted(pre_lists["PRE_INIT"] + ["zz930-drop.rc"]),
+            "PREFCHK_VINTF_MANIFEST": ["v.xml"],
+            "PREFCHK_PERMISSIONS": ["p.xml"],
+            "PREFCHK_BIN_HW": [],
+            "PREFCHK_LIB64": ["libbase.so"],
+        }
+        new_files = ["vendor/etc/init/zz930-drop.rc"]
+        sim_rel = pd.SIM_RC_REL
+        sim_bak = pd.SIM_BAK_REL
+
+        ok_probs = pd.plan_rollback_preflight(base_blocks, None, {"vendor/bin/prot.sh": "h1"}, st,
+                                              new_files, sim_bak, sim_rel, pd.DIR_LISTS, "simsha")
+        self.assertEqual(ok_probs, [])
+
+        dirty = dict(base_blocks)
+        dirty["PREFCHK_PERMISSIONS"] = ["p.xml", "user_foreign.xml"]
+        probs = pd.plan_rollback_preflight(dirty, None, {"vendor/bin/prot.sh": "h1"}, st,
+                                           new_files, sim_bak, sim_rel, pd.DIR_LISTS, "simsha")
+        self.assertTrue(any("user_foreign.xml" in p for p in probs), probs)
+
+        p_bak = pd.plan_rollback_preflight(base_blocks, "badsimsha", {"vendor/bin/prot.sh": "h1"}, st,
+                                           new_files, sim_bak, sim_rel, pd.DIR_LISTS, "simsha")
+        self.assertTrue(p_bak)
+
+        p_prot = pd.plan_rollback_preflight(base_blocks, None, {"vendor/bin/prot.sh": "other"}, st,
+                                            new_files, sim_bak, sim_rel, pd.DIR_LISTS, "simsha")
+        self.assertTrue(p_prot)
+
+    def test_pd_rollback_preflight_aborts_with_zero_write_scripts_and_no_flash(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            fake_root = td / "fake_vendor"
+            for key, d in pd.DIR_LISTS:
+                (fake_root / d).mkdir(parents=True, exist_ok=True)
+            # Put baseline files corresponding to pre_lists (only SIM_RC + a stock neighbor)
+            pre_lists = {}
+            prot_files = ["vendor/bin/t208-adb.sh"]
+            for rel in prot_files:
+                fp = fake_root / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_bytes(b"protected-bytes")
+            base_names = {"android.hardware.gatekeeper@1.0-service.rc", pd.SIM_RC_REL.split("/")[-1]}
+            (fake_root / pd.SIM_RC_REL).write_bytes(b"sim-orig")
+            (fake_root / pd.SIM_BAK_REL).write_bytes(b"sim-orig")
+            for d_key, d in pd.DIR_LISTS:
+                files_here = []
+                if d == "vendor/etc/init":
+                    files_here = sorted(base_names)
+                pre_lists[f"PRE_{d_key.upper()}"] = files_here
+
+            prot_shas = {rel: sha((fake_root / rel).read_bytes()) for rel in prot_files}
+            st = {"prot_shas": prot_shas, "pre_lists": pre_lists, "lw_mode": "0644", "lw_owner": "0:0"}
+            (td / "persist-state.json").write_text(json.dumps(st), encoding="utf-8")
+            (td / "lw_orig").write_bytes(b"orig-libwifi-hal")
+            lw_sha = sha(b"orig-libwifi-hal")
+
+            def make_blocks(extra_perm=None):
+                out = ["P41_MOUNT_SESSION_OK", "PREFLIGHT_READ_DONE"]
+                for key, d in pd.DIR_LISTS:
+                    k = key.upper()
+                    out.append(f"===PREFCHK_{k}_BEGIN===")
+                    names = list(pre_lists[f"PRE_{k}"])
+                    if d == "vendor/etc/init":
+                        names += [rel.split("/")[-1] for rel in pd.ALL_NEW_FILES if rel.startswith(d + "/")]
+                        if pd.SIM_BAK_REL not in names:
+                            names.append(pd.SIM_BAK_REL.split("/")[-1])
+                    if d == "vendor/etc/permissions" and extra_perm:
+                        names.append(extra_perm)
+                    out.extend(sorted(set(names)))
+                    out.append(f"===PREFCHK_{k}_END===")
+                out.append(f"PRE_SIM_BAK {sha(b'sim-orig')}")
+                for rel in prot_files:
+                    out.append(f"PRE_PROT {rel} {prot_shas[rel]}")
+                return "\n".join(out)
+
+            flash_calls = []
+            fake_r = mock.Mock()
+            fake_r.sh.return_value = ""
+            fake_r.SIZE = 4
+            fake_r.identity.return_value = "u"
+
+            # Case 1: dirty preflight -> must raise BEFORE any write script or flash_boot
+            calls1 = []
+            def run_rec_dirty(t, script, timeout=60):
+                calls1.append(script)
+                # Preflight script must be read-only
+                body = script.split("R=/tmp/p41mpersist\n", 1)[1].split("\ncd /\nsync\numount", 1)[0]
+                for bad_tok in ("rm ", "rmdir", "mv ", "cp ", "dd ", "mount "):
+                    self.assertNotIn(bad_tok, body)
+                return make_blocks(extra_perm="foreign_orphan.xml")
+
+            with mock.patch.multiple(
+                pd,
+                STATE_JSON=td / "persist-state.json",
+                BACKUP_DIR=td,
+                ORIG_LW_SHA=lw_sha,
+                ORIG_SIM_SHA=sha(b"sim-orig"),
+                PROTECTED_EXISTING=prot_files,
+                run_rec_script=run_rec_dirty,
+                rec_transport=lambda: "tt",
+                rec_precheck=lambda t: None,
+                flash_boot=lambda *a, **k: flash_calls.append(a),
+                r=fake_r,
+            ):
+                # BACKUP_DIR / libwifi-hal.so.orig needed -> write there
+                (td / "libwifi-hal.so.orig").write_bytes(b"orig-libwifi-hal")
+                with self.assertRaises(RuntimeError) as ctx:
+                    pd.rollback()
+                self.assertIn("ROLLBACK_PREFLIGHT_ABORT_ZERO_P41_WRITES", str(ctx.exception))
+            self.assertEqual(len(calls1), 1, "must not execute any write script after dirty preflight")
+            self.assertEqual(flash_calls, [], "must not flash boot after dirty preflight")
+
+    def test_precheck_hostapd_and_feature_xml_zero_write_and_rollback_all_order(self):
+        import hostapd_layer as hap
+        import feature_xml_layer as fxl
+
+        class F:
+            def __init__(self, out):
+                self.out = out
+                self.bodies = []
+
+            def check(self, cond, msg=""):
+                if not cond:
+                    raise RuntimeError(msg)
+
+            def p41_mount_script(self, b):
+                return b
+
+            def run_rec_script(self, t, s, timeout=60):
+                self.bodies.append(s)
+                return self.out
+
+        # Modified hostapd: precheck must raise ValueError after exactly 1 read-only call
+        h_bin = hap.HOSTAPD_BIN_REL
+        out_bad = (
+            "P41_MOUNT_SESSION_OK\n"
+            "HAP_PRE_ST 0 REG " + "f" * 64 + "\n"
+            "HAP_PRE_ST 1 ABSENT\nHAP_PRE_ST 2 ABSENT\n"
+        )
+        fh = F(out_bad)
+        with self.assertRaises(ValueError):
+            hap.precheck_hostapd_dropins(fh, object())
+        self.assertEqual(len(fh.bodies), 1)
+        self.assertNotIn("rm -f", fh.bodies[0])
+
+        fx_out_bad = "P41_MOUNT_SESSION_OK\nFX_PRE_ST 0 NONREG\nFX_PRE_ST 1 ABSENT\n"
+        ff = F(fx_out_bad)
+        with self.assertRaises(ValueError):
+            fxl.precheck_feature_xmls(ff, object())
+        self.assertEqual(len(ff.bodies), 1)
+        self.assertNotIn("rm -f", ff.bodies[0])
+
+        ra = Path(__file__).resolve().parent / "rollback_all.py"
+        src = ra.read_text(encoding="utf-8")
+        main_src = src[src.index("def main():"):]
+        self.assertIn("hap.precheck_hostapd_dropins(pd, t)", main_src)
+        self.assertIn("fxl.precheck_feature_xmls(pd, t)", main_src)
+        self.assertIn("cam.rollback_camera_layer(pd, t, pre_lists=pre_lists, legacy_state_path=legacy_path)", main_src)
+        self.assertLess(main_src.index("hap.precheck_hostapd_dropins(pd, t)"), main_src.index("cam.rollback_camera_layer("))
+        self.assertLess(main_src.index("cam.rollback_camera_layer("), main_src.index("pd.rollback()"))
+
+    def test_rollback_camera_layer_legacy_snapshot_does_not_fail_on_stale_pre_lists(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            st_path = Path(td) / "camhal-state.json"
+            st_data = {
+                "files": ["vendor/lib64/libcamera-base.so", "vendor/etc/init/dandelion-camera.rc",
+                          "vendor/etc/vintf/manifest/dandelion-camera.xml", "vendor/etc/permissions/android.hardware.camera.xml"],
+                "new_dirs": ["vendor/lib64/libcamera", "vendor/lib64/libcamera/ipa"],
+                "pre_lists": {"PRE_INIT": ["zz930-ir.rc", "stale-entry"]},
+                "prot_shas": {},
+            }
+            st_path.write_text(json.dumps(st_data), encoding="utf-8")
+            captured = []
+
+            class FakePD:
+                def check(self, cond, msg=""):
+                    if not cond:
+                        raise RuntimeError(msg)
+
+                def p41_mount_script(self, b):
+                    return b
+
+                def run_rec_script(self, t, s, timeout=60):
+                    captured.append(s)
+                    rels = [ln.split('rm -f "$R/', 1)[1].split('"', 1)[0] for ln in s.splitlines() if ln.startswith('rm -f "$R/')]
+                    body_out = ["P41_MOUNT_SESSION_OK"] + [f"CAM_KNOWN_RM_OK {r}" for r in rels] + ["CAM_KNOWN_DONE"]
+                    return "\n".join(body_out)
+
+            res = cam.rollback_camera_layer(FakePD(), object(), pre_lists={}, legacy_state_path=st_path)
+            self.assertTrue(res["legacy_input"])
+            self.assertFalse(st_path.exists())
+            self.assertTrue(list(Path(td).glob("camhal-state.rolledback*.json")))
+            # Body must include snapshot files AND post-snapshot gc5035.ko
+            joined = "\n".join(captured)
+            self.assertIn('rm -f "$R/vendor/etc/vintf/manifest/dandelion-camera.xml"', joined)
+            self.assertIn('rm -f "$R/vendor/lib/modules-930/gc5035.ko"', joined)
 
 
 

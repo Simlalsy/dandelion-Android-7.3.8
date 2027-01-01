@@ -58,6 +58,41 @@ def plan_hostapd_removal(states):
     return sorted(remove)
 
 
+def precheck_hostapd_dropins(pd, t):
+    """Read-only preflight for full rollback: validate modified/symlink state WITHOUT any p41 write."""
+    rels = [HOSTAPD_BIN_REL, HOSTAPD_RC_REL, HOSTAPD_XML_REL]
+    read_lines = []
+    for i, rel in enumerate(rels):
+        read_lines += [
+            f'f="$R/{rel}"',
+            'if [ ! -e "$f" ] && [ ! -L "$f" ]; then',
+            f'  echo "HAP_PRE_ST {i} ABSENT"',
+            'elif [ -L "$f" ] || [ ! -f "$f" ]; then',
+            f'  echo "HAP_PRE_ST {i} NONREG"',
+            'else',
+            '  s=$(sha256sum "$f"); s=${s%% *}',
+            f'  echo "HAP_PRE_ST {i} REG $s"',
+            'fi',
+        ]
+    out = pd.run_rec_script(t, pd.p41_mount_script("\n".join(read_lines)), timeout=60)
+    pd.check("P41_MOUNT_SESSION_OK" in out, "hostapd preflight: p41 mount session not confirmed")
+    states = {}
+    for ln in out.splitlines():
+        parts = ln.strip().split()
+        if len(parts) >= 3 and parts[0] == "HAP_PRE_ST":
+            rel = rels[int(parts[1])]
+            if parts[2] == "ABSENT":
+                states[rel] = ("absent", None)
+            elif parts[2] == "NONREG":
+                states[rel] = ("nonregular", None)
+            elif parts[2] == "REG" and len(parts) >= 4:
+                states[rel] = ("regular", parts[3])
+    for rel in rels:
+        pd.check(rel in states, f"hostapd preflight missing status for {rel}")
+    remove_rels = plan_hostapd_removal(states)  # raises ValueError before any write if bad
+    return remove_rels
+
+
 def rollback_hostapd_dropins(pd, t):
     """Remove our exact managed hostapd drop-ins on Recovery mounted p41 before pd.rollback().
 

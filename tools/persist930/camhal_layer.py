@@ -35,7 +35,7 @@ def load_state(path):
     st = json.loads(path.read_text(encoding="utf-8"))
     files = []
     for entry in st.get("files", []):
-        rel = entry[0] if isinstance(entry, (list, tuple)) else entry["rel"]
+        rel = entry if isinstance(entry, str) else (entry[0] if isinstance(entry, (list, tuple)) else entry["rel"])
         if not isinstance(rel, str) or not REL_RE.fullmatch(rel) or ".." in rel.split("/"):
             raise RuntimeError(f"unsafe camera file path in state: {rel!r}")
         files.append(rel)
@@ -105,12 +105,17 @@ def rollback(pd, t, state_path):
 # Camera drop-in files that are never part of stock Redroid or base persist930.
 CAMERA_ONLY_REMOVE = [
     "vendor/lib64/hw/camera.redroid.so",
+    "vendor/lib64/hw/android.hardware.camera.provider@2.4-impl.so",
     "vendor/lib64/libcamera/ipa/ipa_soft_simple.so",
     "vendor/etc/libcamera/configuration.yaml",
     "vendor/etc/libcamera/camera_hal.yaml",
     "vendor/etc/libcamera/ipa/simple/hi1337.yaml",
     "vendor/etc/libcamera/ipa/simple/gc5035.yaml",
+    "vendor/etc/libcamera/ipa/simple/uncalibrated.yaml",
     "vendor/etc/init/dandelion-camera.rc",
+    "vendor/etc/vintf/manifest/dandelion-camera.xml",
+    "vendor/etc/permissions/android.hardware.camera.xml",
+    "vendor/bin/hw/android.hardware.camera.provider@2.4-service_64",
     "vendor/bin/zz930-gc5035-load.sh",
     "vendor/lib/modules-930/gc5035.ko",
 ]
@@ -121,14 +126,24 @@ CAMERA_SHARED_LIB64 = [
     "vendor/lib64/libcamera.so",
 ]
 
+# Only directories created by the camera layer (never pre-existing system dirs like vendor/lib64/hw).
+# Listed deepest-first so sequential rmdir removes parents cleanly once emptied.
 CAMERA_RMDIR_DIRS = [
     "vendor/etc/libcamera/ipa/simple",
     "vendor/lib64/libcamera/ipa",
     "vendor/etc/libcamera/ipa",
     "vendor/lib64/libcamera",
     "vendor/etc/libcamera",
-    "vendor/lib64/hw",
 ]
+
+# Prefixes for persist_device.DIR_LISTS directories so pre_lists entries map back to full rel paths.
+_DIR_PREFIX_BY_KEY = {
+    "PRE_INIT": "vendor/etc/init",
+    "PRE_VINTF_MANIFEST": "vendor/etc/vintf/manifest",
+    "PRE_PERMISSIONS": "vendor/etc/permissions",
+    "PRE_BIN_HW": "vendor/bin/hw",
+    "PRE_LIB64": "vendor/lib64",
+}
 
 
 def _check_rel(rel):
@@ -160,21 +175,41 @@ def plan_from_manifest_text(text):
     return restore_entries, remove_rels
 
 
-def plan_known_dropins(pre_lists=None):
-    """Pure planner for cameras installed by manual scripts (no install_device.sh manifest).
+def plan_known_dropins(pre_lists=None, preserved_rels=None, extra_rels=None):
+    """Pure planner for removing camera drop-in files on Recovery mounted p41.
 
-    Never touches zz930hal-prep.sh (owned by base persist layer, removed by pd.rollback()).
-    Removes top-level vendor/lib64/*.so only when they were NOT in pre-install PRE_LIB64.
+    Protection rules (never delete files that belong to the pre-existing system):
+    - Never touches zz930hal-prep.sh (owned by base persist layer, removed by pd.rollback()).
+    - Skips any path present in pre_lists (for any of the 5 DIR_LISTS directories), so files that
+      genuinely existed before #930 (e.g. a stock/custom camera.xml or libcamera.so) stay intact.
+    - Skips any path present in preserved_rels (e.g. files that install_device.sh manifest just
+      restored from existed=1 backups).
+
+    extra_rels: optional additional camera-owned rel paths (e.g. files listed in a legacy
+    camhal-state.json snapshot) that should be removed alongside known drop-ins (still subject
+    to pre_lists/preserved_rels protection).
     """
-    pre_lib64 = set((pre_lists or {}).get("PRE_LIB64", []))
-    removes = list(CAMERA_ONLY_REMOVE)
-    for rel in CAMERA_SHARED_LIB64:
-        if Path(rel).name not in pre_lib64 and rel not in pre_lib64:
-            removes.append(rel)
-    return list(dict.fromkeys(removes)), list(CAMERA_RMDIR_DIRS)
+    pre_rels = set()
+    for key, dprefix in _DIR_PREFIX_BY_KEY.items():
+        for name in (pre_lists or {}).get(key, []):
+            if isinstance(name, str):
+                pre_rels.add(name if name.startswith("vendor/") else f"{dprefix}/{name}")
+    preserved = set(preserved_rels or ())
+
+    ordered = []
+    for rel in list(CAMERA_ONLY_REMOVE) + list(CAMERA_SHARED_LIB64) + list(extra_rels or []):
+        _check_rel(rel)
+        if rel == "vendor/bin/zz930hal-prep.sh":
+            continue
+        if rel in pre_rels or rel in preserved:
+            continue
+        ordered.append(rel)
+    removes = list(dict.fromkeys(ordered))
+    rmdirs = sorted(CAMERA_RMDIR_DIRS, key=lambda s: -s.count("/"))
+    return removes, rmdirs
 
 
-def rollback_from_p41_manifest(pd, t, backup_rel="data/vendor/cam930_backup"):
+def rollback_from_p41_manifest(pd, t, backup_rel="data/vendor/cam930_backup", collect_preserved=None):
     """On Recovery mounted p41: apply install_device.sh manifest backup if present.
 
     Returns True if manifest rollback ran, False if no manifest exists on p41.
@@ -241,6 +276,9 @@ def rollback_from_p41_manifest(pd, t, backup_rel="data/vendor/cam930_backup"):
         "echo CAM_P41_MANIFEST_DONE",
     ]
     out2 = pd.run_rec_script(t, pd.p41_mount_script("\n".join(lines)), timeout=120)
+    if collect_preserved is not None:
+        for e in restore_entries:
+            collect_preserved.add(e["rel"])
     pd.check("CAM_P41_MANIFEST_DONE" in out2 and "P41_MOUNT_SESSION_OK" in out2, "p41 manifest rollback not confirmed")
     for e in restore_entries:
         pd.check(f"CAM_RESTORED_OK {e['rel']}" in out2, f"not restored: {e['rel']}")
@@ -250,13 +288,16 @@ def rollback_from_p41_manifest(pd, t, backup_rel="data/vendor/cam930_backup"):
     return True
 
 
-def rollback_known_dropins(pd, t, pre_lists=None):
-    """Remove known camera drop-in files on Recovery mounted p41 before base persist rollback.
+def rollback_known_dropins(pd, t, pre_lists=None, preserved_rels=None, extra_rels=None, extra_dirs=None):
+    """Remove camera drop-in files on Recovery mounted p41 before base persist rollback.
 
-    Solves the real failure where gc5035.ko in vendor/lib/modules-930 and dandelion-camera.rc in
-    vendor/etc/init make base persist_device.rollback() abort on rmdir/DIR_LISTS checks mid-way.
+    Solves the real failure where gc5035.ko in vendor/lib/modules-930, dandelion-camera.rc/.xml,
+    camera HAL binary or uncalibrated.yaml make base persist_device.rollback() abort on
+    rmdir/DIR_LISTS checks mid-way. Never deletes files protected by pre_lists or preserved_rels.
     """
-    remove_rels, rmdir_dirs = plan_known_dropins(pre_lists)
+    remove_rels, rmdir_dirs = plan_known_dropins(pre_lists, preserved_rels=preserved_rels, extra_rels=extra_rels)
+    all_dirs = list(rmdir_dirs) + [d for d in (extra_dirs or []) if d not in rmdir_dirs]
+    rmdir_dirs = sorted(set(all_dirs), key=lambda s: -s.count("/"))
     lines = ["set -e"]
     for rel in remove_rels:
         _check_rel(rel)
@@ -274,6 +315,47 @@ def rollback_known_dropins(pd, t, pre_lists=None):
         pd.check(f"CAM_KNOWN_RM_OK {rel}" in out, f"camera file not removed: {rel}")
     print(f"[camhal_layer] known camera drop-ins removed: {len(remove_rels)} files (no install_device manifest on p41)", flush=True)
     return True
+
+
+def rollback_camera_layer(pd, t, pre_lists=None, legacy_state_path=None):
+    """Unified complete camera layer cleanup for full rollback (runs BEFORE pd.rollback()).
+
+    Order:
+      1. If manifest exists on p41 (and no explicit legacy snapshot forced): restore pre-existing
+         files and remove installer-created files, collecting restored rel paths as protected.
+         If an explicit legacy_state_path is given and exists, treat its recorded files/new_dirs as
+         extra removal inputs (NOT using its stale camera-time pre_lists as a directory gate).
+      2. Always run the protected known-drop-in sweep (plan_known_dropins) so files added after
+         any snapshot/manifest (e.g. gc5035.ko, zz930-gc5035-load.sh, gc5035.yaml) are also removed.
+    """
+    preserved = set()
+    did_manifest = False
+    extra_rels, extra_dirs = [], []
+    legacy_file = Path(legacy_state_path) if legacy_state_path else None
+
+    if legacy_file is not None and legacy_file.is_file():
+        _st, s_files, s_dirs = load_state(legacy_file)
+        extra_rels = list(s_files)
+        extra_dirs = list(s_dirs)
+        print(f"[camhal_layer] using legacy snapshot {legacy_file.name} as file/dir list input ({len(extra_rels)} files)", flush=True)
+    else:
+        did_manifest = bool(rollback_from_p41_manifest(pd, t, collect_preserved=preserved))
+
+    rollback_known_dropins(pd, t, pre_lists=pre_lists, preserved_rels=preserved,
+                           extra_rels=extra_rels, extra_dirs=extra_dirs)
+
+    if legacy_file is not None and legacy_file.is_file():
+        dst = legacy_file.with_suffix(".rolledback.json")
+        if dst.exists():
+            dst = legacy_file.with_name(legacy_file.stem + f".rolledback-{int(time.time())}.json")
+        try:
+            legacy_file.rename(dst)
+        except OSError as e:
+            print(f"[camhal_layer] warning: could not archive legacy state file: {e}", flush=True)
+
+    return {"manifest": did_manifest, "legacy_input": bool(extra_rels), "protected_preserved": len(preserved)}
+
+
 SD_FSTAB_REL = "vendor/etc/fstab.redroid"
 
 

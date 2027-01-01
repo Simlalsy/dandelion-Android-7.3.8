@@ -436,6 +436,36 @@ def apply_persist():
     print("APPLY_PERSIST_COMPLETE", flush=True)
 
 
+def plan_rollback_preflight(pre_blocks, sim_bak_sha, prot_got, st, all_new_files, sim_bak_rel, sim_rc_rel, dir_lists, orig_sim_sha):
+    """Pure preflight model for pd.rollback(): simulate post-rollback directory contents without writing."""
+    problems = []
+    if sim_bak_sha is not None and sim_bak_sha != orig_sim_sha:
+        problems.append(f"{sim_bak_rel} sha256 {sim_bak_sha} != expected {orig_sim_sha}")
+    if prot_got != st.get("prot_shas"):
+        bad = sorted(k for k in set(prot_got) | set(st.get("prot_shas", {})) if prot_got.get(k) != st.get("prot_shas", {}).get(k))
+        problems.append(f"protected files SHA mismatch before writes: {bad}")
+    new_names_by_dir = {}
+    for rel in all_new_files:
+        d, _, n = rel.rpartition("/")
+        new_names_by_dir.setdefault(d, set()).add(n)
+    sim_bak_name = sim_bak_rel.rpartition("/")[2]
+    sim_name = sim_rc_rel.rpartition("/")[2]
+    for key, d in dir_lists:
+        k = key.upper()
+        cur = list(pre_blocks.get(f"PREFCHK_{k}", []))
+        after = {n for n in cur if n not in new_names_by_dir.get(d, set()) and n != sim_bak_name}
+        if sim_rc_rel.startswith(d + "/"):
+            if sim_bak_sha is not None or sim_name in cur:
+                after.add(sim_name)
+        want = sorted(st["pre_lists"][f"PRE_{k}"])
+        got_s = sorted(after)
+        if got_s != want:
+            problems.append(
+                f"{key} preflight post-rollback listing differs (extra={sorted(set(got_s)-set(want))}, missing={sorted(set(want)-set(got_s))})"
+            )
+    return problems
+
+
 def rollback():
     t = rec_transport()
     check(t, "rollback requires recovery ADB")
@@ -445,6 +475,36 @@ def rollback():
 
     backup_lw = BACKUP_DIR / "libwifi-hal.so.orig"
     check(backup_lw.exists() and sha(backup_lw.read_bytes()) == ORIG_LW_SHA, "local libwifi backup bad")
+
+    # READ-ONLY preflight on Recovery p41 BEFORE any staging/p41 write or boot flash:
+    # Verify that after our planned restore/rm/mv operations the 5 DIR_LISTS directories will
+    # match original pre_lists and protected SHAs match. If any unexpected foreign file remains
+    # (or a protected file was modified), abort here with ZERO writes to p41 so the device stays
+    # bootable on #930 instead of crashing mid-way after half of /vendor has been wiped.
+    pre_lines = ['sha() { sha256sum "$1" | cut -d" " -f1; }']
+    for key, d in DIR_LISTS:
+        pre_lines += [f"echo '===PREFCHK_{key.upper()}_BEGIN==='", f'ls -1 "$R/{d}" | sort', f"echo '===PREFCHK_{key.upper()}_END==='"]
+    pre_lines.append(f'if [ -f "$R/{SIM_BAK_REL}" ]; then echo "PRE_SIM_BAK $(sha "$R/{SIM_BAK_REL}")"; else echo PRE_SIM_BAK_ABSENT; fi')
+    for rel in PROTECTED_EXISTING:
+        pre_lines.append(f'echo "PRE_PROT {rel} $(sha "$R/{rel}")"')
+    pre_lines.append("echo PREFLIGHT_READ_DONE")
+    pout = run_rec_script(t, p41_mount_script("\n".join(pre_lines)), timeout=90)
+    check("PREFLIGHT_READ_DONE" in pout and "P41_MOUNT_SESSION_OK" in pout, "rollback preflight mount session failed")
+    pre_blocks = extract_blocks(pout, "PREFCHK")
+    sim_bak_lines = [l for l in pout.splitlines() if l.startswith("PRE_SIM_BAK ")]
+    sim_bak_present = bool(sim_bak_lines) or ("PRE_SIM_BAK_ABSENT" not in pout)
+    sim_bak_sha = sim_bak_lines[0].split()[1] if sim_bak_lines else None
+    sim_bak_absent_marker = "PRE_SIM_BAK_ABSENT" in pout
+    prot_pre = {l.split()[1]: l.split()[2] for l in pout.splitlines() if l.startswith("PRE_PROT ")}
+    probs = plan_rollback_preflight(
+        pre_blocks=pre_blocks,
+        sim_bak_sha=(sim_bak_sha if sim_bak_present and not sim_bak_absent_marker else None),
+        prot_got=prot_pre, st=st, all_new_files=ALL_NEW_FILES,
+        sim_bak_rel=SIM_BAK_REL, sim_rc_rel=SIM_RC_REL, dir_lists=DIR_LISTS,
+        orig_sim_sha=ORIG_SIM_SHA,
+    )
+    check(not probs, f"ROLLBACK_PREFLIGHT_ABORT_ZERO_P41_WRITES: {probs}; run camera/hostapd/feature/sd drop-in cleanup first or inspect foreign files")
+
     staging_dir = "/tmp/rollback_files"
     r.sh(t, f"rm -rf {staging_dir} && mkdir -p {staging_dir}", timeout=15)
     r.adb("-t", t, "push", "-Z", str(backup_lw), f"{staging_dir}/lw_orig", timeout=60)

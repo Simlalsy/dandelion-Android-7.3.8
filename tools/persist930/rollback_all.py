@@ -4,21 +4,30 @@
 Run on the PC with working adb. Order:
   1) while still in Android: uninstall com.dandelion.liveview (if present)
   2) graceful reboot to r48 Recovery via /vendor/bin/zz930-reboot-recovery
-  3) optional camera drop-in layer: only if a local camhal-state.json snapshot is found
-     (--camhal-state PATH or DAND_CAMHAL_STATE; default: next to this script). If it is
-     missing the camera layer is skipped with a notice and the base persist layer is
-     still rolled back cleanly. Pass --skip-camera to force-skip it.
-  4) microSD fstab: remove /vendor/etc/fstab.redroid on p41 ONLY when its content matches our
+  3) GLOBAL READ-ONLY PREFLIGHT on Recovery (zero p41 writes): run hap.precheck_hostapd_dropins()
+     and fxl.precheck_feature_xmls() — if any managed hostapd or feature XML file is modified,
+     non-regular or symlinked, abort BEFORE any layer writes a single byte to p41.
+  4) camera drop-in layer (default always cleaned unless --skip-camera): unified
+     cam.rollback_camera_layer(pd, t, pre_lists=..., legacy_state_path=...) applies on-device
+     install_device.sh manifest first (if present, without an explicit legacy snapshot), then
+     runs the protected known-drop-in sweep. The sweep covers all known camera files (including
+     dandelion-camera.xml, camera provider binary in vendor/bin/hw, camera permission XML,
+     uncalibrated.yaml, gc5035.ko and gc5035-load.sh) and protects any path listed in original
+     persist pre_lists or restored by the manifest (existed=1). A local camhal-state.json snapshot
+     (--camhal-state / DAND_CAMHAL_STATE / default beside script when no work-dir override) is
+     treated as extra file/dir input (its stale camera-time pre_lists is never used as a gate).
+  5) microSD fstab: remove /vendor/etc/fstab.redroid on p41 ONLY when its content matches our
      exact managed SD line (preserves user-modified/symlink files; safe with stock #219).
-  5) SoftAP hostapd drop-ins: remove only exact SHA-256-matching hostapd binary/.rc/VINTF XML drop-ins on p41
-     before base rollback (raises before any write if modified/non-regular so p41 is never half-mutated).
-  6) hardware feature XML drop-ins: remove only exact SHA-256-matching feature XML files in vendor/etc/permissions
-     before base rollback (fail-closed ValueError before any write if modified/symlink).
-  7) base persist layer: persist_device.rollback() restores libwifi-hal.so & sim.rc,
-     removes the #930 Wi-Fi/BT/vibrator/LiveView/GNSS/lights drop-ins, verifies exact
-     pre_lists & protected SHAs, flashes #219 boot with full 64MiB readback and checks
-     recovery p2 was never touched.
-  8) optionally boot into Android on #219 (--boot-android).
+  6) SoftAP hostapd drop-ins: remove exact SHA-256-matching drop-ins on p41 (fail-closed).
+  7) hardware feature XML drop-ins: remove exact SHA-256-matching drop-ins on p41 (fail-closed).
+  8) base persist layer: persist_device.rollback() FIRST runs its own READ-ONLY preflight on p41
+     (verifying that after planned restores/removals all 5 DIR_LISTS match pre_lists and protected
+     SHAs match). If any foreign/unknown leftover file (including --skip-camera leftovers) would
+     remain, it raises ROLLBACK_PREFLIGHT_ABORT_ZERO_P41_WRITES with ZERO p41 writes and ZERO boot
+     flash — leaving the phone bootable on #930 instead of half-wiped. Only after preflight passes
+     does it restore libwifi-hal.so & sim.rc, remove ALL_NEW_FILES, rmdir NEW_DIRS, verify, and
+     flash #219 boot with full 64MiB readback while checking recovery p2 is untouched.
+  9) optionally boot into Android on #219 (--boot-android).
 
 No serial or personal path is hardcoded: target selection uses DAND_SERIAL or the
 sole online adb device; local artifacts come from --work-dir / DAND_WORK_DIR.
@@ -64,31 +73,31 @@ def main():
     t, uid = pd.wait_recovery_fresh(timeout_s=180, old_uid=None)
     pd.rec_precheck(t)
 
+    # Global read-only preflight before ANY p41 write script: if user modified managed hostapd or
+    # feature XML files, abort now with ZERO p41 modifications and zero boot flash.
+    hap_pre = hap.precheck_hostapd_dropins(pd, t)
+    fx_pre = fxl.precheck_feature_xmls(pd, t)
+    print(f"[rollback_all] preflight (zero-write) OK: hostapd_to_remove={len(hap_pre)}, feature_xml_to_remove={len(fx_pre)}", flush=True)
+
     if args.skip_camera:
         print("[rollback_all] camera layer: skipped by --skip-camera (WARNING: leftover camera files in vendor/etc/init or vendor/lib/modules-930 will fail base rollback checks)", flush=True)
     else:
         cam_state = cam.resolve_state(args.camhal_state, default_dir=SCRIPT_DIR)
         explicit_state = args.camhal_state or os.environ.get("DAND_CAMHAL_STATE")
-        use_legacy_snapshot = False
+        legacy_path = None
         if cam_state.is_file():
             if explicit_state:
-                use_legacy_snapshot = True
+                legacy_path = cam_state
             elif cam_state.parent.resolve() == SCRIPT_DIR.resolve() and not args.work_dir and not os.environ.get("DAND_WORK_DIR"):
-                use_legacy_snapshot = True
-        if use_legacy_snapshot:
-            print(f"[rollback_all] camera layer: using legacy state snapshot {cam_state}", flush=True)
-            cam.rollback(pd, t, cam_state)
-        elif cam.rollback_from_p41_manifest(pd, t):
-            print("[rollback_all] camera layer: rolled back from on-device install_device.sh manifest on p41", flush=True)
-        else:
-            pre_lists = None
-            if pd.STATE_JSON and pd.STATE_JSON.exists():
-                try:
-                    pre_lists = json.loads(pd.STATE_JSON.read_text(encoding="utf-8")).get("pre_lists")
-                except Exception as e:
-                    print(f"[rollback_all] warning reading pre_lists from {pd.STATE_JSON}: {e}", flush=True)
-            cam.rollback_known_dropins(pd, t, pre_lists)
-            print("[rollback_all] camera layer: applied verified known camera drop-in removal on p41", flush=True)
+                legacy_path = cam_state
+        pre_lists = None
+        if pd.STATE_JSON and pd.STATE_JSON.exists():
+            try:
+                pre_lists = json.loads(pd.STATE_JSON.read_text(encoding="utf-8")).get("pre_lists")
+            except Exception as e:
+                print(f"[rollback_all] warning reading pre_lists from {pd.STATE_JSON}: {e}", flush=True)
+        cam_summary = cam.rollback_camera_layer(pd, t, pre_lists=pre_lists, legacy_state_path=legacy_path)
+        print(f"[rollback_all] camera layer complete cleanup summary: {cam_summary}", flush=True)
 
     sd_fstab_status = cam.remove_managed_sd_fstab(pd, t)
     print(f"[rollback_all] SD fstab cleanup status: {sd_fstab_status}", flush=True)

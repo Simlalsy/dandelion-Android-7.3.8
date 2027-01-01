@@ -1,0 +1,18 @@
+{
+  "Cgroups2": {
+    "Path": "/sys/fs/cgroup",
+    "Mode": "0775",
+    "UID": "system",
+    "GID": "system",
+    "Controllers": [
+      {
+        "Controller": "cpuset",
+        "Path": ".",
+        "Mode": "0775",
+        "UID": "system",
+        "GID": "system",
+        "NeedsActivation": true
+      }
+    ]
+  }
+}

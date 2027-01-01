@@ -20,6 +20,7 @@ Run on the PC with working adb. Order:
      exact managed SD line (preserves user-modified/symlink files; safe with stock #219).
   6) SoftAP hostapd drop-ins: remove exact SHA-256-matching drop-ins on p41 (fail-closed).
   7) hardware feature XML drop-ins: remove exact SHA-256-matching drop-ins on p41 (fail-closed).
+  7c) cpuset/cgroup vendor JSON overlay layer: prechecked in the global zero-write preflight
   7b) thermal HAL layer: prechecked in the global zero-write preflight and restored before base
       rollback (restores stock thermal mock .rc SHA cec6b703... and removes vendor/bin/zz930-thermal-service).
   8) base persist layer: persist_device.rollback() FIRST runs its own READ-ONLY preflight on p41
@@ -47,6 +48,7 @@ import camhal_layer as cam  # noqa: E402
 import hostapd_layer as hap  # noqa: E402
 import feature_xml_layer as fxl  # noqa: E402
 import thermal_layer as th  # noqa: E402
+import cpuset_cgroup_layer as ccl  # noqa: E402
 
 
 def main():
@@ -81,7 +83,8 @@ def main():
     hap_pre = hap.precheck_hostapd_dropins(pd, t)
     fx_pre = fxl.precheck_feature_xmls(pd, t)
     th_pre = th.precheck_thermal_layer(pd, t)
-    print(f"[rollback_all] preflight (zero-write) OK: hostapd_to_remove={len(hap_pre)}, feature_xml_to_remove={len(fx_pre)}, thermal_to_restore={th_pre['restore_rc']}", flush=True)
+    cp_pre = ccl.precheck_cpuset_cgroup_layer(pd, t)
+    print(f"[rollback_all] preflight (zero-write) OK: hostapd_to_remove={len(hap_pre)}, feature_xml_to_remove={len(fx_pre)}, thermal_to_restore={th_pre['restore_rc']}, cpuset_cgroup_to_remove={len(cp_pre['to_remove'])}", flush=True)
 
     if args.skip_camera:
         print("[rollback_all] camera layer: skipped by --skip-camera (WARNING: leftover camera files in vendor/etc/init or vendor/lib/modules-930 will fail base rollback checks)", flush=True)
@@ -114,6 +117,9 @@ def main():
 
     th_status = th.rollback_thermal_layer(pd, t)
     print(f"[rollback_all] Thermal HAL layer cleanup status: {th_status}", flush=True)
+
+    cp_status = ccl.rollback_cpuset_cgroup_layer(pd, t)
+    print(f"[rollback_all] cpuset/cgroup overlay layer cleanup status: {cp_status}", flush=True)
 
     pd.rollback()
     print("ROLLBACK_ALL_COMPLETE: p41 restored to pre-#930 snapshot and boot restored to #219 (11f5f65d...)", flush=True)

@@ -52,7 +52,7 @@ Redroid 13 预装的 `/vendor/bin/hw/android.hardware.power-service.example`（2
   - `p33` = `2a58190dd5db7f8c119a9a6af7759b0d29a20760a237a38ee37f5807b71e2b92`、`p2` = `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 不变；墓碑数保持 100（无新增）。
   - 探针验证（`/vendor/bin` 临时运行后删除）：`version=3`；mode 支持仅 1/2；boost 支持 0/1/4/5；`preferredRate=16666666 status=0`；`LOW_POWER` 开/关与 `SUSTAINED_PERFORMANCE` 开/关的 sysfs 值、Boost 生效/恢复、uclamp hint 全链路均符合预期；测试结束 `policy0 max=2200000 min=900000`、`policy4 max=1700000 min=400000`（空闲时）。
   - 测后 `input keyevent 223` 熄屏：`mWakefulness=Asleep`、背光 `0`。
-  - `tools/healthcheck_930.py --serial DAND168VNCRAW --expect-boot-sha 2a58190d... --require-asleep --max-tombstone tombstone_41 --require-hardware-features` 14/14 PASS（待补跑记录）。
+  - `tools/healthcheck_930.py --serial DAND168VNCRAW --expect-boot-sha 2a58190d... --require-asleep --max-tombstone tombstone_41 --require-hardware-features` 14/14 PASS（已实跑记录；后续 `p33` 升级 netfilter 兼容内核后再次 14/14 PASS）。
 - 回滚：`userspace/hal/power/install_device.sh rollback` 两阶段校验后恢复原 rc 并删除二进制；`tools/persist930/power_layer.py` 已接入 `rollback_all.py` 全局零写入预检与基础回滚前清理，9 项单测通过。
 
 ## 5. 局限与说明

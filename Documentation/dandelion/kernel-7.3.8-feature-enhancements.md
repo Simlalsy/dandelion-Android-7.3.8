@@ -246,3 +246,12 @@ feat738 内核上 Wi-Fi 连接与 PNO 正常，但 Android 13 框架 `dumpsys wi
 - GPU：`pvrsrvkm` + `pvr7_compat` 加载，`SurfaceFlinger` 报告 `GLES: Imagination Technologies, PowerVR Rogue GE8320, OpenGL ES 3.2 build 1.13@5776728`；WMT 模块 `wlan_drv_gen4m`/`wmt_chrdev_wifi`/`wmt_drv` 加载；相机 4 库 + `camera_hal.yaml` + `configuration.yaml` + `hi1337.yaml` 重启前后 SHA 逐字节一致，provider `running`、双摄 idle、VCM DAC=0。
 - Wi-Fi：`mWifiInfo` 显示 **`RSSI: -18, Link speed: 65Mbps, Tx Link speed: 65Mbps, Rx Link speed: 65Mbps`**（此前恒为 `RSSI: -127, Link speed: -1Mbps`），`score: 60`；清空 logcat 后唤醒采样 14s，`Failed to get NL80211_ATTR_STA_INFO` 计数为 **0**；网关 `192.168.10.1` ping 3/3（0% 丢包，平均 29.7ms）、`223.5.5.5` ping 3/3（0% 丢包，平均 46.8ms）；熄屏 PNO RRO 仍启用。
 - 蓝牙 `ON`；墓碑数保持 100（无新增）；测后 `mWakefulness=Asleep`、背光 0、`screen_brightness` 设置 50、`screen_off_timeout=60000`、`stay_on_while_plugged_in=0`；`tools/healthcheck_930.py` 使用 `--expect-boot-sha 2a58190dd5db7f8c119a9a6af7759b0d29a20760a237a38ee37f5807b71e2b92` 真机 **14/14 PASS**（`ALL_REQUIRED_CHECKS_PASSED`）。
+
+
+## 后续增量：Android netfilter（`quota2` + `IDLETIMER`）内核更新
+
+在 nl80211 noflag 内核（`2a58190d...`）基础上，新增 `xt_quota2` 与 `IDLETIMER --send_nl_msg` 支持（详见 [android-netfilter-alignment.md](android-netfilter-alignment.md)）：
+
+- 新 `.config` SHA-256 `a6c307322706ef93119d07600d19373d1786a674e4f0530f71d78b994647d438`（仅新增 `CONFIG_NETFILTER_XT_MATCH_QUOTA2=y`），嵌入 DTB 不变（`a938838c...`），release `7.3.8-userxd+` 与 GPU/WMT ABI 不变。
+- 新内核 `Image` SHA-256 `9bbdf0753bbb4182973ddc9844f524b7eb29e11334dfa60b83851ef63714e31a`；当前 64 MiB `boot`（`p33`）SHA-256 **`89f018f85808cbff235012cffd4f7ab5688bfd438e5f54ed180df4b78bfe9209`**。
+- `tools/healthcheck_930.py` 默认期望 boot SHA 已同步更新为该值。

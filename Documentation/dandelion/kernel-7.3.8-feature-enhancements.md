@@ -118,26 +118,30 @@ seen came from the camera preview producer (~6 fps at full-resolution soft debay
 
 ### libcamera C++ optimization flags (`-O1` vs `-O2` vs `-O3`)
 
-`userspace/hal/camera/build_libcamera.sh` compiles libcamera C++ with `-O1 -g0`. Clean full builds
-were made with `-O2` and `-O3` in fresh `DAND_WORK` directories from the same `orient90` patch
-(`640a0952...`, 24 files) with source trees verified byte-identical by `diff -r`. A/B test: Open
-Camera 1.57.1 Camera2 preview (rear camera, backlight low, 4–5 s sampling window), CPU% measured
-from `/proc/<provider>/stat` and per-thread `/proc/<provider>/task/*/stat` (`DebayerCpu*` threads).
+`userspace/hal/camera/build_libcamera.sh` originally compiled libcamera C++ with `-O1 -g0`.
+Clean full builds of `-O2` and `-O3` were produced in fresh `DAND_WORK` directories from the same
+`orient90` patch (`640a0952...`). An initial CPU-percentage-only comparison suggested `-O2`/`-O3`
+changed CPU by only ~1% (that ratio was also distorted by double-counting `/proc/<pid>/stat` with
+`/proc/<pid>/task/*/stat`). A follow-up **interleaved exact-fps A/B** (`O1 → O2 → O3 → O3 → O2 → O1`,
+`threads: 8`, backlight 1, rear camera) measured actual frame rates over 8 s windows from
+`dumpsys media.camera`:
 
-| Build | Provider proc CPU% (trials) | DebayerCpu threads CPU% (trials) |
-|---|---|---|
-| `-O1` (baseline, kept) | 592.0, 587.4, 591.9 (avg 590.4) | 272.8, 269.7, 272.5 (avg 271.7) |
-| `-O2` (clean full build) | 590.1, 580.3, 581.2 (avg 583.9) | 270.6, 265.7, 266.2 (avg 267.5) |
-| `-O3` (clean full build, 1 trial) | 586.5 | 267.5 |
+| C++ flag | LiveView 1280×960 preview fps (2 runs) | Open Camera Camera2 preview fps (2 runs) |
+| --- | --- | --- |
+| `-O1` (original baseline) | 24.98, 24.91 (avg **24.95**) | 8.55, 8.66 (avg **8.61**) |
+| `-O2` | 25.59, 26.32 (avg **25.96**) | 9.15, 9.28 (avg **9.22**) |
+| `-O3` | 26.29, 26.49 (avg **26.39**, **+5.8%**) | 9.32, 9.18 (avg **9.25**, **+7.4%**) |
 
-`-O2` reduced provider CPU by ~1.1% and DebayerCpu threads by ~1.5% (within noise/marginal); `-O3`
-was ~1% lower. All builds passed preview smoke tests with no libcamera errors. Decision: keep the
-verified `-O1` baseline (no library replacement); the dominant camera preview CPU cost is full-res
-4200×3120 debayer per frame when a JPEG stream is configured alongside preview (Open Camera), which
-compiler flags do not materially change. The phone was restored to the verified `orient90` `-O1`
-libraries (`47168f3d...`, `8078565a...`, `d0bbd64c...`, `d4546024...`) and left asleep/idle.
+Result: `build_libcamera.sh` `COMMON` is updated to `-O3 -g0` and the corresponding clean `-O3`
+libraries are persisted on the phone:
+- `libcamera-base.so` (223,176 B): `a1ae12c12291a73676a1a22f35343f030226eac6d1e6d87704e46d0123cc0369`
+- `libcamera.so` (3,322,304 B): `f9977736317c040107d8b5809e0771ed65b26504e6190c3db15927825c839ce4`
+- `ipa_soft_simple.so` (492,456 B): `00d5af984898b6150ae9c1d8f12bf61705b94eaf3816f123df86eb0ab0e265e7`
+- `camera.libcamera.so` → `/vendor/lib64/hw/camera.redroid.so` (857,064 B): `f72c9f7e68d096426da5df66a592dc70441e1cb6c31ae07eee15f5e5b9e8a017`
 
-
+Post-deploy verification: graceful warm reboot into new `boot_id` retained all four library SHAs,
+`p33`=`e8f3653a...`, `p2`=`4d39e59f...`, live preview smoke passed (>15 fps), zero new tombstones,
+and repository `healthcheck_930.py --require-hardware-features` passed 14/14.
 
 ### Provider CPU% measurement correction and CPU soft-ISP thread tuning
 

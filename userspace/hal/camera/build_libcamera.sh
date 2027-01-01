@@ -39,7 +39,7 @@ SYSINCS=(
 
 COMMON=(
   --target=aarch64-linux-android33 -fuse-ld=lld -fPIC -fvisibility-inlines-hidden
-  -std=gnu++17 -O1 -g0 -frtti -fexceptions -fstack-protector-strong
+  -std=gnu++17 -O3 -g0 -frtti -fexceptions -fstack-protector-strong
   -D__ANDROID_VENDOR__ -DANDROID -D_FORTIFY_SOURCE=2 -D_GNU_SOURCE
   -DHAVE_BACKTRACE=1 -DHAVE_CLOSE_RANGE=1 -DHAVE_FILE_SEALS=1 -DHAVE_LOCALE_T=1 -DHAVE_MEMFD_CREATE=1
   '-DIPA_CONFIG_DIR="/vendor/etc/libcamera/ipa"'

@@ -214,10 +214,10 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 - **当前补丁与手机持久运行库的精确对应关系（含第 13–18 项自动对焦 CDAF，干净全量编译 + 真机运行时 + 跨热重启持久验证）**：
   - `dandelion-libcamera.patch`：大小 **82,324 B**、24 个文件，SHA-256 **`640a0952f01c5976f2448667c204971faa9ea78f8d30f31240507c3440253d9b`**（含 orient90：`camera_device.cpp` 中 `camera_hal.yaml` 显式 rotation 优先于驱动默认 0，`camera_hal.yaml` `rotation: 90`）；已独立核验纯上游 `8cc8d955` 应用该补丁后的 `src/` 与 `include/` 与干净构建树逐字节 **零差异**（补丁内不含任何 `DAND_` 调试打印语句）。
   - 以下 4 个库由本目录原版 `setup_workdir.sh`（配合同目录更新后的 `build_libcamera.sh` 链接 `libyuv.a`）在**全新 `DAND_WORK` 目录**中全量干净编译（`STAGE=all rc=0`）得出，构建产物已逐一断言不含调试统计代码字符串。这批库已原子安装到手机 `/vendor` 持久目录并跨热重启持久验证，**当前手机上实际运行的 4 个 `.so` SHA-256 与下表完全一致**：
-    - `libcamera-base.so`：`47168f3d4a55325d6b30577c0deb66e48e07d5360874c79ed5a4a81797cb9984`（222,712 B）
-    - `libcamera.so`：`8078565adb047661f140794c0076d653aa856ab309d5b5654ad9ce17617f0cc3`（3,324,648 B）
-    - `ipa_soft_simple.so`（含 `CameraSensorHelperGc5035` 与 `Af`）：`d0bbd64c7bd1d1a413049b7cf1e5224dc97497bdf79f775ac1ef2bbef805dac6`（488,200 B）
-    - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`d454602486442baa19bef275af780b99a2ee12eb66c29753821428a18afc06ff`（845,560 B）
+    - `libcamera-base.so`：`a1ae12c12291a73676a1a22f35343f030226eac6d1e6d87704e46d0123cc0369`（223,176 B，`-O3` 构建）
+    - `libcamera.so`：`f9977736317c040107d8b5809e0771ed65b26504e6190c3db15927825c839ce4`（3,322,304 B，`-O3` 构建）
+    - `ipa_soft_simple.so`（含 `CameraSensorHelperGc5035` 与 `Af`）：`00d5af984898b6150ae9c1d8f12bf61705b94eaf3816f123df86eb0ab0e265e7`（492,456 B，`-O3` 构建）
+    - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`f72c9f7e68d096426da5df66a592dc70441e1cb6c31ae07eee15f5e5b9e8a017`（857,064 B，`-O3` 构建）
   - `configs/camera_hal.yaml` SHA-256 **`5bc693872f67c78239d174b6297d7e38ca7efed4f0688ce62ee9b7b6f6d8621c`**（318 B，后摄 `rotation: 90`、前摄 `rotation: 270`）。上述 orient90 4 库与 YAML 已真机热切换并用 Open Camera（标准第三方 Camera2）验证预览正立、3:4 比例正确（此前 AF v3 的 4 库 SHA 为历史记录）。
   - 默认 IPA 调谐文件 `configs/ipa/simple/hi1337.yaml` SHA-256 为 **`1bfe9fdd3976059dd68ec5280fcb7d62bfb62fb1b4127f431632277eb6448843`**（3,826 B，在原 AWB/AGC 参数上末尾追加 `Af` 参数块，与手机 `/vendor/etc/libcamera/ipa/simple/hi1337.yaml` 逐字节一致）。通过机内 `/vendor/bin/zz930-reboot-android` 正常热重启（98.7 s 回到 Android `boot_completed=1` 且 `boot_id` 更新）后，`boot`（`425950a2...`）与 `recovery`（`4d39e59f...`）分区 SHA 原封不动，上述 4 个 `.so` 与 `hi1337.yaml` SHA 全部保留；重启前与重启后两轮各 12 项自动对焦断言全部通过（手动/单触自动/取消/连续/无穷远起点二次触发/关流 DAC 归 0/前摄定焦元数据隔离），**0 新增 tombstone**，仓库标准只读体检 `healthcheck_930.py` 14/14 全部 `[PASS]`。
   - 上述当前 AF v3 干净构建所用的精确路径环境为：`DAND_WORK=/root/swarm_work/cam_clean_af_v3`、脚本包暂存目录 `/root/src/stage_af_v3`。由于 ELF `__FILE__` 内嵌路径字符串长度变化会影响对齐与 build-id，换其它目录路径重编会得到不同 `.so` SHA-256（源码逻辑完全相同），切勿把非同一构建路径的 SHA 混为一谈。
@@ -259,3 +259,5 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 - 持续压力验证（2027-01-02，Open Camera 后摄预览+13MP JPEG 流，约 42 s 连续）：每 ~7.1 s 窗口帧数 28→87→148→208→266→326→385，持续 8.2–8.6 fps（无热降频）；`soc-thermal` 51.7→58.4°C、`cpu-big` 49.0→57.5°C、`cpu-little` 51.7→56.8°C、`gpu` 42.7→46.7°C、电池 21.9→22.4°C，CPU 维持 2.2 GHz/1.7 GHz 最高频，远低于 85°C/95°C passive/critical trip；测试后熄屏静置温度回落至约 35°C，前后摄 `suspended`、墓碑仍为 100。
 
 - 回归复测（2027-01-02，`threads: 8` 配置下后摄 CDAF/AF）：手动 `12D` → `LENS_FOCUS_DISTANCE=11.9955` / VCM DAC `859`；`AF_MODE_AUTO`+`AF_TRIGGER_START` → `ACTIVE_SCAN(3)` → `FOCUSED_LOCKED(4)`（约 4.78 s，收敛 DAC `271` / `avgFocus=3.78D`）；`AF_MODE_CONTINUOUS_PICTURE` → `PASSIVE_SCAN(1)` → `PASSIVE_FOCUSED(2)`（约 4.60 s，DAC `295` / `4.12D`，与 AUTO 收敛位置一致）；手动 `0D` → DAC `0`；关闭相机后 DAC `0`；无阶段错误、无新墓碑。夜间暗场景对比度评分由 `171.0` 升至 `196.3`（约 +15%，低于此前亮场景 >25% 阈值，但锁定状态与收敛位置正常）。
+
+- **`-O3` 编译优化已采用**（2027-01-02）：`build_libcamera.sh` 的 C++ `COMMON` 由 `-O1 -g0` 改为 `-O3 -g0`。同补丁（`640a0952...`）全新 `DAND_WORK` 干净全量构建交错精确 fps 实测：LiveView 后摄 1280×960 预览 `-O1` 24.95 fps → `-O3` 26.39 fps（**+5.8%**），Open Camera Camera2 预览 8.61 fps → 9.25 fps（**+7.4%**）。4 库已持久部署并通过优雅热重启与 healthcheck（14/14）验证。

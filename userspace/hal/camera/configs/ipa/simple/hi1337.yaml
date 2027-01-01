@@ -49,6 +49,10 @@ algorithms:
       # Dark-scene initial locus fallback anchored to measured room neutral point.
       darkCt: 6500
       band: 0.20
+      # Smoother temporal adaptation and stricter grey-zone admission to damp
+      # zone-set flicker in mixed-color LED scenes (same locus/unitGain kept).
+      speed: 0.15
+      greyThreshold: 0.10
   - Adjust:
       # Defaults only (contrast 1.0, saturation 1.0, power transfer, toneKnee 0.6).
   - Agc:

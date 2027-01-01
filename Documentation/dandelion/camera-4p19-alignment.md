@@ -200,7 +200,7 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - **本模组 `unitGain` 锚定法（可复用，不重复造轮子）**：
   - 先装无 locus 的基线 YAML（只带 G1 已验证的 AE 参数与 `blackLevel`），在已补上 `ColourGains` 上报的 HAL 上从 App `A3_META` 读取 IPA 在本场景真实收敛增益：`awb_r ≈ 1.2538`、`awb_b ≈ 1.0646`（等价原始线性响应比 `R:G:B ≈ 0.80:1:0.94`）。
   - `awb.cpp` 内部将 locus 存为 `log(r * unitR)` 与 `log(b * unitB)`，因此取 `unitR = 1 / 1.2538 * norm ≈ 0.61079505`、`unitB = 1.2538 * 1.0646` 的反比标定系数（精确值 `unitGain.r=0.6107950523, unitGain.b=0.7015124839`），使 6500K（D65）locus 点的等效增益与本模组在该照明下的实测中性增益对齐；并设 `darkCt: 6500`（让未收敛时的初始/兜底点落在 D65 中性感光区，避开 4000K 荧光灯段的未收敛跳变）与 `band: 0.20`（允许灰区在 locus 两侧 ±0.20 log 带宽内自由跟随场景，超出边界时平滑投影回 locus 轨迹）。
-  - 最终默认 `hi1337.yaml` 保留原厂 G1 AE 参数（`target=0.19607843`、`highlightLevel=0.94117647`、`againMax=16.0`、`againStep=0.0625`）和实测 `blackLevel: 3072`，仅新增上述 `Awb` locus/`unitGain`/`darkCt`/`band`；不含未做真机 A/B 的 CCM 候选（`configs/ipa/simple/hi1337.yaml`，3,366 B，SHA-256 `e3f37bc74537f7b8834a868a89cfe85ef02caa3f42273cebf7ef8a1d8ac46ff2`）。
+  - 最终默认 `hi1337.yaml` 保留原厂 G1 AE 参数（`target=0.19607843`、`highlightLevel=0.94117647`、`againMax=16.0`、`againStep=0.0625`）和实测 `blackLevel: 3072`，仅新增上述 `Awb` locus/`unitGain`/`darkCt`/`band`；不含未做真机 A/B 的 CCM 候选（经 10.4 节平滑参数 A/B 优化后 SHA-256 为 `6f2dcef79988fada73917bd3581b4358f27ede95c939994c8b15298bf8ae07ed`（3,567 B；初版 locus 无平滑参数版为 `e3f37bc74537f7b8834a868a89cfe85ef02caa3f42273cebf7ef8a1d8ac46ff2`））。
 
 ### 10.3 真机 A/B/A 交叉验证结果（后摄非人像桌面场景，全程 `mode: cpu`）
 
@@ -213,4 +213,34 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - **稳定性与跨热重启持久验证**：
   - 4 个干净全量构建库（`DAND_WORK=/root/swarm_work/cam_clean_zstats_v1`）SHA-256 与设备 `/vendor` 文件完全一致：`libcamera-base.so` `2974465e...`、`libcamera.so` `61ac47eb...`、`ipa_soft_simple.so` `31330533...`、`camera.libcamera.so`（设备 `camera.redroid.so`）`a77126aa...`。
   - 经 `/vendor/bin/zz930-reboot-android` 正常热重启 **97.6 s** 回 Android 后，`boot`（`c167d8919ac41ed813f8b43eb15084653be85c0c2476aac3ce778ac51a460c86`）与 `recovery`（`4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551`）分区 SHA 未变；4 个 `.so` 与新 `hi1337.yaml` SHA 全部保留；后摄预览 `30 fps`、AWB 增益动态响应、VCM 手动对焦正常且关流归 `0`、双摄自动 `suspended`、熄屏充电、`E libcamera` 为 `0`、无新增 native 墓碑。
+### 10.4 4.19 CCM 真机单变量 A-B-A 结果与 AWB 时间平滑参数优化（2027-01-01 真机实测）
 
+#### A. CCM `gainKnots` 的两个关键使用要点（源码级核实）
+
+1. **knot 的 `r`/`b` 坐标必须乘上本模组 `unitGain`**：`ccm.cpp:99–106` `gainMatrix` 用 `context.activeState.awb.gains`（IPA 输出的、已乘 `unitGain` 的当前模块 AWB 增益）计算 knot 比较坐标 `r = round(g0/g1*512)`、`b = round(g2/g1*512)`。原厂 MTK NVRAM `AWBGain` 是金样未缩放比值（例如 D65 附近 `b≈1.54`、暖光处 `b≈3.14`），而本模组 AWB 实际输出的蓝乘子只有约 `1.06–1.15`。若把原厂未缩放 `r`/`b` 直接写进 YAML，本模组蓝增益会永远满足 `b < last.b`，被 `if (b < last.b) { r = last.r; b = last.b; }` **永久硬裁剪到最后一档 D65 矩阵、完全不插值**。正确做法是把 knot 的 `r`、`b` 也分别乘以与 AWB locus 相同的 `unitGain.r`、`unitGain.b`（矩阵系数本身不缩放）。
+2. **矩阵方向为行优先 `out = M·rgb`（行和=1 保中性）**：核对 `debayer_cpu.cpp` 的 `redCcm_`/`greenCcm_`/`blueCcm_` 填充索引（1217–1225 行）与 `STORE_PIXEL` 求和宏（147–155 行），并按中性输入 `r=g=b=100` 逐元素代入验证，`out.r = M[0][0]r+M[0][1]g+M[0][2]b`、`out.g = M[1][...]`、`out.b = M[2][...]`——即标准行优先矩阵乘法，`ccm.cpp:157` 的 `result[row][row] = 1 - sum`（每行和=1）确实保持中性灰不偏色。`Ccm` 开启链路也已核实：`Ccm::init` 置 `context.ccmEnabled=true` → `soft_simple.cpp:138` 写回 `*ccmEnabled` → `software_isp.cpp:320` 传给 `DebayerCpu::configure`。默认 `Adjust`（`saturation=1.0`）在 `ccmEnabled=true` 时不会额外叠加饱和度矩阵。
+
+#### B. 4.19 CCM 单变量真机 A-B-A 结果（结论：测试过但未采纳为默认）
+
+在已验证 AWB 默认参数基础上**只增加 `Ccm` 块**（`gainKnots` 的 `r`/`b` 已按 `unitGain` 缩放为 `0.682373 / 0.982998 / 1.295554` 与 `2.204558 / 1.879834 / 1.076931`，矩阵系数用原厂 `rCCM_Nvram[LV0][CT0,1,3]` Q9/512）做严格 A-B-A（仅 2 次温和 provider 停启）：
+
+- **正面证据**：CCM 在 CPU 解拜耳上确实生效，高亮区域色彩饱和度均值从基线的 `0.103–0.128` 提升到 `0.204–0.237`，部分帧蓝色线缆饱和度与色彩鲜明度提升，全程 `30fps`、`E libcamera=0`、0 新增 tombstone。
+- **未采纳原因（明确如实记录）**：
+  - 灰垫中性色在部分帧出现偏品红偏移（B 组第 1 张灰垫 `R/G=1.2895, B/G=1.1455`，基线 `1.09/1.00`）；
+  - 同相位内前后两次快门间颜色一致性下降（例如线缆在蓝与橙之间切换、灯带尾部由蓝转绿），锐度指标从 `~100` 降至 `82–91`，JPEG 大小从 `~298 KB` 涨到 `~344 KB`（饱和色彩噪声/伪细节增多）。
+  - 机理分析：原厂 4 个 CCM 节点中 CT2 因 NVRAM 内 `b` 非单调未纳入 knot，3 节点构成的投影矩形偏离原厂完整 locus 几何；同时 `Awb::zoneGains` 在 `ccmEnabled` 时通过 `frameContext.ccm` 做灰区判定，形成 `AWB → CCM → AWB` 闭环耦合，在弱光多色 LED 场景下引起白平衡与 CCM 联动摆动。因此**默认 `hi1337.yaml` 保持只开 AWB locus、不写 `Ccm`**，不夸大也不强推未证稳定的参数。
+
+#### C. AWB 时间平滑参数 A-B-A 优化（结论：已验证改善并设为默认）
+
+保持已验证的 `locus`、`unitGain`、`darkCt: 6500`、`band: 0.20` 完全不动，仅将 `awb.cpp` 原生支持的两个 YAML 参数从默认（`speed=0.5`、`greyThreshold=0.15`）调为 **`speed: 0.15`、`greyThreshold: 0.10`**（更慢的时间平滑抑制灰区集合抖动，更严格的灰色判定减少偏色分区混入）做 A-B-A（每相位预热后采样 25 s 的 `A3_META`，共 25–26 个样本 + 2 张非人像 JPEG）：
+
+| 相位 | 样本数 | 红增益均值 / 标准差 | `CV_R` | 蓝增益均值 / 标准差 | `CV_B` | 红增益 min–max | 帧率与错误 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A1（原默认） | 26 | `1.3089 / 0.0409` | `0.0312`（3.12%） | `0.9998 / 0.0283` | `0.0283` | `1.2239–1.4085` | 30 fps，`E lib=0` |
+| B（加 `speed`/`greyThreshold`） | 25 | `1.3719 / 0.0135` | **`0.0099`（0.99%）** | `1.0667 / 0.0152` | **`0.0143`** | `1.3355–1.3916` | 30 fps，`E lib=0` |
+| A2（恢复原默认） | 25 | `1.3271 / 0.0495` | `0.0373`（3.73%） | `1.0052 / 0.0331` | `0.0329` | `1.2405–1.4462` | 30 fps，`E lib=0` |
+
+- **增益波动下降**：相对 A1/A2 均值，`CV_R` 下降 **71.1%**，`CV_B` 下降 **53.3%**，红增益峰谷摆幅从约 19% 收窄到约 4%。
+- **颜色与白平衡无回退**：三组 6 张 JPEG 灰垫 `R/G` 全部稳定在 `1.095–1.126`（不新增偏色），灰垫 `B/G` 在 B 组更集中（`1.013–1.016`），锐度 `102.5–104.2` 与基线持平或略高，文件大小均约 `300 KB`。
+- **持久默认核验**：已将上述 B 组参数配置写入设备持久 `/vendor/etc/libcamera/ipa/simple/hi1337.yaml` 与仓库 `userspace/hal/camera/configs/ipa/simple/hi1337.yaml`（3,567 B，SHA-256 **`6f2dcef79988fada73917bd3581b4358f27ede95c939994c8b15298bf8ae07ed`**），1 次温和 provider 停启生效后再次实测 20 s：`live_fps_30`、`CV_R=1.01%`、`CV_B=1.36%`、`E libcamera=0`、关流后双摄 `suspended`、VCM DAC 归 `0`、屏幕熄灭在 CDP 线充电、0 新增墓碑。
+- 运维纪律全程遵守：所有 YAML 切换均为 `am force-stop` → 等 8 s → `setprop ctl.stop` → 轮询 `init.svc` 停稳 → `sleep 2` → 同目录临时文件原子 `mv` → `setprop ctl.start` 轮询 `running`；**零手动 `kill`、零强杀 provider**，测试后清理全部缓存与临时文件并恢复候选 v2 LiveView 安装包。

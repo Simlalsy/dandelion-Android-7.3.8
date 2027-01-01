@@ -58,7 +58,7 @@ def verify(boot_img: Path, baseline: Path, expected_dtb: Path = None):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('image', type=Path)
-    ap.add_argument('--baseline', type=Path, default=Path(pb.DEFAULT_BASELINE))
+    ap.add_argument('--baseline', type=Path, required=True, help='local #212 baseline boot.img path for comparison')
     ap.add_argument('--dtb', type=Path)
     args = ap.parse_args()
     print(json.dumps(verify(args.image, args.baseline, args.dtb), indent=2))

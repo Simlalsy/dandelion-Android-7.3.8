@@ -19,7 +19,8 @@ MT6765 GPS 核 → /dev/stpgps → zz930-gps-bridge:39420 → [adb forward] → 
 |---|---|
 | `extract_gps_fw.py` | 从用户本地合法持有的厂商 `libmnl.so` 提取 GPS 固件；严格校验后才写出纯 payload。 |
 | `gnss_live_feed.py` | 基础实时喂入：`TcpStpChip`/`FeedLink`/`NmeaFixForwarder`、`CFG_HEX`（106 字节 `FE08` 硬件配置字，不是固件程序）、49 片拆包 `plan_fw`；基础冷启动引擎，把真实 NMEA fix 转成 HAL `LOC` 行并转发星况 `SV`。 |
-| `gnss_live_agps_feed.py` | 推荐：预载公开 BKG 广播星历 + `cold_focus` 强星聚焦池（≤12 PRN）+ 精确 `FE03` 长度尾部 + 20 s 滑动窗内 ≥3 个独立伪距解彼此 <3 km 且 `pr_rms<80 m` 的三重一致才调用 `report_cold_fix` 交接 EKF。弱信号室内优先用它。 |
+| `gnss_live_gnss_only.py` | **推荐（GNSS 专用、绝不打开相机）**：默认保持 `gnss_test=true` 前台订阅（避免 Android 13 对后台 `{bg}` 监听者施加 30 分钟定位节流），懒加载 `numpy`/`opengps`，多求解器（多历元 `solve_batch2` 滑窗、`solve_abs_robust`、`solve_abs_alt`）在后台线程交叉验证后才投递真实 `LOC`；结束绝不重新拉起相机，而是关闭桥给 GPS 下电并熄屏。 | 
+| `gnss_live_agps_feed.py` | AGPS/聚焦变体：预载公开 BKG 广播星历 + `cold_focus` 强星聚焦池（≤12 PRN）+ 精确 `FE03` 长度尾部 + 20 s 滑动窗内 ≥3 个独立伪距解彼此 <3 km 且 `pr_rms<80 m` 的三重一致才调用 `report_cold_fix` 交接 EKF；结束同样改为熄屏清理、不再重拉相机预览。 |
 | `gnss_tcp_client.py` | 独立协议/星况观测：只输出帧计数、C/N0、锁定统计与 NMEA 类型计数到 PC JSON，不含坐标。 |
 | `gps_bridge.c` | freestanding aarch64 静态桥源码（直接 Linux syscall，无 libc、无 mmap、无文件写入、无 `reboot` syscall）。 |
 | `build_bridge.sh` / `btcp.sh` | 本地交叉编译脚本；输出默认 `./gps_bridge`（ELF 不入库）。 |
@@ -67,7 +68,7 @@ python gnss_live_agps_feed.py --fw-bin ./gps_fw_payload.bin --seconds 360
 2. 启动 `/vendor/bin/zz930-gps-bridge`（`pkill -x` 旧实例后后台执行），加载 49 片固件、等待芯片 ready 帧；给 LiveView 补定位运行时权限并切到其 GNSS 测试界面，让 Android `gps` provider 订阅。
 3. `cold_focus`：把公开 BKG 广播星历预载到求解器 `nav`；未给 `--brdc` 时自动下载当天 BRDC。芯片原生自主搜星，不盲发可能触发固件异常的 `FE02`；搜索池只保留 ≤`--focus-max 12` 个最强候选（当前锁定 PRN → 历史有锁定/牵引迹象的 PRN → BKG 最高仰角补足）。`FE03` 的字节长度字段按实际 `svlist` 精确填写（修正原 `ogps.tail` 硬编码长度失配）。每个 epoch 在 ≥3 颗同时锁定（state 0x40）时尝试纯伪距 `solve_abs_alt`；只有 `pr_rms < 80 m`、高度合理，且 **20 秒滑动窗**内至少 3 个相互两两 **<3 km** 的独立解（三重一致）才认为可信，调用 `ogps.report_cold_fix` 交给 EKF 跟踪；`prior` 从不设置。`batch_poll` 用真正独立的 `spawn` 子进程，避免多历元求解卡住 1 Hz 主循环。
 4. 每个真实历元把 C/N0>3 的 `SV sv cn0 used` 发给 HAL 供星况显示；ogps 只在真实 fix（GGA qual=1）出现时把 WGS84 坐标、HDOP 估算精度、卫星数编码为 HAL `LOC` 行。`FINAL_SUMMARY` 只打印历元数、C/N0、锁定数、真实 fix 计数等，不打印坐标。
-5. `finally` 关闭 HAL 馈送 socket 和 STP socket → 桥读到 EOF 立即关闭 `/dev/stpgps` → WMT 下电；移除 adb forward；`pgrep`/`dmesg` 核对桥已退出及 `WMT turn off GPS`；恢复 LiveView 相机预览。
+5. `finally` 关闭 HAL 馈送 socket 和 STP socket → 桥读到 EOF 立即关闭 `/dev/stpgps` → WMT 下电；移除 adb forward；`pgrep`/`dmesg` 核对桥已退出及 `WMT turn off GPS`；**关闭 LiveView（`am force-stop`）并熄灭屏幕**（绝不重新拉起相机预览，避免跑完 GNSS 后相机在后台空跑耗电发热）。
 
 基础引擎（不带 AGPS/聚焦，仅冷启动原生搜索）也可用：
 
@@ -81,7 +82,7 @@ python gnss_tcp_client.py --fw-bin ./gps_fw_payload.bin --seconds 60 --opengps-d
 弱信号物理建议（室内实测 C/N0 只有约 **20–28 dB-Hz** 时）：
 
 - 20–28 dB-Hz 属于很弱的跟踪/MV 级信号，室内混凝土墙、金属窗框、人体遮挡会让卫星难以稳定进入 0x40 锁定。**首选把手机移到窗边**（玻璃尽量正对天空、避开金属纱窗/防盗网/金属窗台），或到阳台/室外；让手机背面天线区域朝向窗外天空，避免手握遮挡、避免放在铁桌/笔记本上。
-- 室内靠窗静置优于走动；给足时间（`--seconds 360` 让 `cold_focus` 的聚焦池有多次停留与 20 s 滑动窗积累），屏幕保持常亮/供电稳定。信号长期低于约 20 dB-Hz 时通常只能看到牵引态而无法得到可信定位，这是物理限制，工具不会也不能凭空造定位。
+- 室内靠窗静置优于走动；给足时间（`--seconds 360` 让 `cold_focus` 的聚焦池有多次停留与 20 s 滑动窗积累），保持充电与定位页面**前台常亮**。**重要（Android 13 后台定位节流实测）**：切勿按 HOME 把订阅 App 退到后台——Android 13 会把后台 `{bg}` 监听者的 1 s 定位请求自动节流到 **30 分钟**（`dumpsys location` 显示 `Request[@+30m0s0ms ...]`，HAL 收到 `setPositionMode minIntervalMs=1800000`）。用 `--ez gnss_test true` 前台订阅（或默认前台运行的 `gnss_live_gnss_only.py`）可在不打开相机的前提下避免该节流。信号长期低于约 20 dB-Hz 时通常只能看到牵引态而无法得到可信定位，这是物理限制，工具不会也不能凭空造定位。详见 [GNSS 专项报告](../../Documentation/dandelion/gnss-alignment.md)。
 - 先用 `--mode cold_ranked`/默认或 `gnss_tcp_client.py` 观察星况与 C/N0，确认外部 LNA 上电（刚打开节点时 C/N0 显著上升）和固件 ready；若桥立即断开，检查 `dmesg` 中 WMT/GPS 上电日志、`/dev/stpgps` 与 `gps_drv`。
 
 ## 5. 隐私与真实性
@@ -110,7 +111,7 @@ test -z "$(llvm-nm -u ./gps_bridge)" && file ./gps_bridge
 
 ```bash
 # 在 out/userspace/gnss 目录
-python -m py_compile extract_gps_fw.py gnss_live_feed.py gnss_live_agps_feed.py gnss_tcp_client.py test_gnss_tools.py
+python -m py_compile extract_gps_fw.py gnss_live_feed.py gnss_live_agps_feed.py gnss_live_gnss_only.py gnss_tcp_client.py test_gnss_tools.py
 python test_gnss_tools.py -v
 # 可选的真实数据校验（你不提供时自动 skip，公开 clone 不依赖）：
 #   DAND_TEST_LIBMNL=<你的 libmnl.so> -> 真实提取 + payload SHA + plan_fw 49 片 + tamper 被拒

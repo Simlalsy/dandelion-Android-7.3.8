@@ -160,8 +160,9 @@ GPU 内核模块 `pvrsrvkm.ko` 与 `pvr7_compat.ko` 是针对特定内核 ABI �
 打包脚本读取你**本地合法持有**的基线 `boot.img`，仅替换其中的内核 `Image`（`gzip -9 mtime=0`），逐字节保留 ramdisk、`/init`、cmdline 和尾部 DTB：
 
 ```bash
-# 先用本地基线镜像运行自测试（在临时文件进行，测完即删）
-python3 scripts/dandelion/pack_boot.py --selftest --baseline /path/to/baseline-boot.img
+# 自测试：无外部文件即可运行内置合成基线往返与 verify_boot 校验（临时文件自动清理）；
+# 也可以传 --baseline /path/to/baseline-boot.img 额外验证你本地真实 #212 基线的逐字节往返：
+python3 scripts/dandelion/pack_boot.py --selftest
 
 # 打包新 boot.img 并校验结构
 python3 scripts/dandelion/pack_boot.py \
@@ -172,6 +173,8 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
   --baseline /path/to/baseline-boot.img \
   --dtb /path/to/out/arch/arm64/boot/dts/mediatek/mt6765-redmi-dandelion.dtb
 ```
+
+> 说明：`pack_boot.py` 与 `verify_boot.py` **不设默认基线路径**，真实打包/校验必须显式传 `--baseline` 指向你本地合法持有、SHA-256 与 `#212` 基线（`98c75707...`）一致的 `boot.img`；基线 `boot.img` 本身绝不提交进仓库。
 
 ---
 

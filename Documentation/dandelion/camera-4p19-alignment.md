@@ -288,7 +288,7 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - **修复**：`camera_device.cpp` 让显式 `camera_hal.yaml` 的 `rotation` 优先于驱动默认占位值，`camera_hal.yaml` 后摄改为 `rotation: 90`（前摄保持 `270`）。`CameraUtils::getRotationTransform` 据此设置 buffer transform `ROT_90(4)`；Open Camera `Preview.java` 得到 3:4 竖框且竖屏下不再二次旋转。
 - **真机验证**：`dumpsys media.camera` 后摄 `Orientation: 90`、前摄 `270`；Open Camera（F-Droid 官方 1.57.1，Camera2 模式）预览框 `(0,272,720,1232)=720×960`，截图肉眼确认画面正立、比例正常不拉伸（前摄全程 `suspended`，未截/未拍前摄）。13MP JPEG 由 `PostProcessorJpeg` 读取请求 `JPEG_ORIENTATION`（Open Camera `Camera2Settings` 设为 90 → EXIF `Orientation=6`；旧版 0° 时为 `tag=1`）。
 - **产物**：补丁 `dandelion-libcamera.patch` 82,324 B、24 文件、SHA-256 `640a0952f01c5976f2448667c204971faa9ea78f8d30f31240507c3440253d9b`（在 AF v3 81,615 B 基础上仅增 orient90 改动）；`configs/camera_hal.yaml` SHA-256 `5bc693872f67c78239d174b6297d7e38ca7efed4f0688ce62ee9b7b6f6d8621c`（318 B）。
-- **当前手机 `/vendor` 运行 orient90 4 库（干净全量构建 `DAND_WORK=/root/swarm_work/cam_clean_par_scale`，`build_libcamera.sh` `-O3` 版 + 并行 NV12 缩放）**：`libcamera-base.so` `d71b5b3d57f5683163b0ee456aa63b6be1eaafadc710541d23cb195b2f987ca0`（223,240 B）、`libcamera.so` `9bc613c07906c8f7ee345a4f3168cbb5f2e7503aa2938493301611aa235e79c2`（3,325,824 B）、`ipa_soft_simple.so` `8f4379aa48c7054c633945f1d219fa1075b6acc64cd56a90ef29ea2cd66a4c8bf`（492,616 B）、`camera.redroid.so`（本地 `camera.libcamera.so`）`6141834dbe82c8bf3f1854aff87b01cf5ab020e655616be435092e3f81d2fdbf`（857,208 B）；`hi1337.yaml` 仍为 `1bfe9fdd...`（AF v3）。
+- **当前手机 `/vendor` 运行 orient90 4 库（干净全量构建 `DAND_WORK=/root/swarm_work/cam_clean_fast_preview`，`build_libcamera.sh` `-O3` + 并行 NV12 缩放 + PreviewFast 快速预览）**：`libcamera-base.so` `66294821cf8c3b998eb327abd629ddc1ec864e7b95fce483db8821a52a875a78`（223,256 B）、`libcamera.so` `bd6e550cdbe74b34ad5a6c41bf1c720bbdc8550dfb8298a561797f6010cc384b`（3,329,032 B）、`ipa_soft_simple.so` `a5dd5826f1e12e92a03d54cda98c7525658eb08f9652f4908f1fe39aa4fe543c`（493,144 B）、`camera.redroid.so`（本地 `camera.libcamera.so`）`01d49a9c0c413aac62bcadbe59b5580659b73b0d63c5216c42490921309fe792`（857,800 B）；`hi1337.yaml` 仍为 `1bfe9fdd...`（AF v3）。补丁 `userspace/hal/camera/dandelion-libcamera.patch` 为 96,089 B、31 文件、SHA-256 `85b7964e6c8a117af6c0b41c330d55af16593c0639a2c5e532addad240c14823`。
 
 
 ## 13. CPU 软 ISP 线程数调优（threads 4 → 8，2027-01-02）
@@ -310,3 +310,26 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - 回归复测（2027-01-02，`threads: 8` 配置下后摄 CDAF/AF）：手动 `12D` → `LENS_FOCUS_DISTANCE=11.9955` / VCM DAC `859`；`AF_MODE_AUTO`+`AF_TRIGGER_START` → `ACTIVE_SCAN(3)` → `FOCUSED_LOCKED(4)`（约 4.78 s，收敛 DAC `271` / `avgFocus=3.78D`）；`AF_MODE_CONTINUOUS_PICTURE` → `PASSIVE_SCAN(1)` → `PASSIVE_FOCUSED(2)`（约 4.60 s，DAC `295` / `4.12D`，与 AUTO 收敛位置一致）；手动 `0D` → DAC `0`；关闭相机后 DAC `0`；无阶段错误、无新墓碑。夜间暗场景对比度评分由 `171.0` 升至 `196.3`（约 +15%，低于此前亮场景 >25% 阈值，但锁定状态与收敛位置正常）。
 
 - **`-O3` 编译参数采纳与交错精确 fps A/B（2027-01-02）**：修正先前只比 CPU% 的比法后，做交错 `O1→O2→O3→O3→O2→O1` 精确 fps 测量（`threads: 8`、后摄、同一补丁 `640a0952...`）：LiveView 1280×960 预览 `-O1` 24.98/24.91（avg 24.95）、`-O2` 25.59/26.32（avg 25.96）、`-O3` 26.29/26.49（avg 26.39）；Open Camera 预览 `-O1` 8.55/8.66（avg 8.61）、`-O2` 9.15/9.28（avg 9.22）、`-O3` 9.32/9.18（avg 9.25）。正式将 `build_libcamera.sh` `COMMON` 改为 `-O3 -g0`，部署对应 4 库并优雅热重启（新 `boot_id` 后库 SHA 不变、`p33`=`e8f3653a...`、healthcheck 14/14 通过、0 新墓碑）。
+
+## 附：PreviewFast 大分辨率挂流预览快速路径（2027-01-02）
+
+第三方 Camera2 应用同时配置小预览流（如 640×480）与全像素 JPEG 流（4200×3120）时，libcamera `simple` pipeline 因 `DebayerCpu` 仅支持单输出（`maxOutputs()=1`），把两路合并成一条 4200×3120 内部 NV12 流，导致每一帧预览都在做 13MP 全尺寸解拜耳，再由 HAL `PostProcessorYuv` 缩小到 640×480。
+
+本次补丁在 `DebayerCpu` / `SoftwareIsp` / HAL 中加入“PreviewFast”快速路径：
+
+1. 新控制 `controls::PreviewFast`（`control_ids_core.yaml`，在 `soft_simple` 中注册到控制表）：HAL `processControls` 按请求输出缓冲是否含 `HAL_PIXEL_FORMAT_BLOB` 置 `!hasJpeg`——纯预览帧开启快速路径，任何带 JPEG 输出缓冲的拍照帧关闭快速路径走全分辨率。
+2. `DebayerCpu` 满足 MTISP 10-bit 非缩放全幅输出（≥3000×2000）条件时，预分配带对齐边界的快速 RAW 缓冲，把源 Bayer 数据按 4× 相位保持抽取成 `1048×780`，用原有 8 线程 `DebayerCpuThread` 解拜耳并写入目标 NV12 缓冲的左上角（行步长保持输出 `outputConfig_.stride`），统计窗口在帧处理期间设为该快速尺寸并在帧尾恢复，结果标记 `FrameMetadata.fastPreview=true`。
+3. HAL `PostProcessorYuv` 检测 `source.metadata().fastPreview`，源宽高按快速区域（`(W/4)&~3`、`H/4`）传给 `libyuv` 缩放，输出比例与全幅完全一致（4200×3120→1048×780 为同比例 4× 抽稀）。
+
+实测与验证（后摄，前摄全程 `suspended`，0 新增 tombstone）：
+
+| 指标 | PAR 基线（无快速预览） | PreviewFast 版 |
+|---|---|---|
+| Open Camera 预览 provider CPU | 479% / 490% | **81% / 83%**（热重启后复测约 **80%**） |
+| Open Camera 暗光预览 fps（画面叠加显示 `1/10s` 曝光） | 9.14 / 9.30 | **9.91 / 10.02**（重启后 10.03） |
+| FP 与 PAR 预览中心区域 NCC / 亮度均值 | — | **NCC=0.9493**（FP 77.56 / PAR 77.05） |
+| LiveView 后摄 1280×960 预览 | 约 29.8 fps | **29.81 fps**（不受影响） |
+| Open Camera 对焦与 AWB 状态 | `PASSIVE_FOCUSED` | `PASSIVE_FOCUSED`、`awbState=CONVERGED`、镜头 `STATIONARY` |
+| Open Camera 13MP JPEG | 4200×3120、锐度 119.6 | 4200×3120、FFD8/FFD9 有效、锐度 **125.0** |
+
+补充说明（第三方 App 实测连带发现）：Open Camera 的 `Camera2Settings` 会显式下发 `CaptureRequest.JPEG_ORIENTATION`，其数值来自 `Preview.getImageVideoRotation()`，默认依赖方向传感器回调更新。由于当前 7.3.8 尚未移植 SCP 加速度计驱动，未设置方向锁定时 `current_rotation` 保持 0，HAL 忠实写入 EXIF `tag=1` 照片呈侧向（PAR 与 FP 均如此，非 PreviewFast 引入）；将 Open Camera 偏好 `preference_lock_orientation` 设为 `portrait`（锁定方向=竖屏）后，PAR 与 FP 的 13MP JPEG 均输出 EXIF `Orientation=6`，照片正立。建议在无加速度计的设备构建上把该项加入第三方相机使用说明。全链路跨优雅热重启验证：新 `boot_id`、98.2 s 回到 `boot_completed=1`、4 库 SHA 与配置全部保留、`healthcheck_930.py` 14/14 通过。

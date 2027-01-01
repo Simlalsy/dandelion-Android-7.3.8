@@ -133,10 +133,10 @@ changed CPU by only ~1% (that ratio was also distorted by double-counting `/proc
 | `-O3` | 26.29, 26.49 (avg **26.39**, **+5.8%**) | 9.32, 9.18 (avg **9.25**, **+7.4%**) |
 
 Result: `build_libcamera.sh` `COMMON` is updated to `-O3 -g0` and the corresponding clean `-O3`
-libraries are persisted on the phone:
+libraries were persisted on the phone (later superseded by the PreviewFast build below; see last section):
 - `libcamera-base.so` (223,240 B): `d71b5b3d57f5683163b0ee456aa63b6be1eaafadc710541d23cb195b2f987ca0`
 - `libcamera.so` (3,325,824 B): `9bc613c07906c8f7ee345a4f3168cbb5f2e7503aa2938493301611aa235e79c2`
-- `ipa_soft_simple.so` (492,616 B): `8f4379aa48c7054c633945f1d219fa1075b6acc64cd56a90ef29ea2cd66a4c8bf`
+- `ipa_soft_simple.so` (492,616 B): `8f4379aa48c7054c633945f1d219fa1075bacc64cd56a90ef29ea2cd66a4c8bf`
 - `camera.libcamera.so` → `/vendor/lib64/hw/camera.redroid.so` (857,208 B): `6141834dbe82c8bf3f1854aff87b01cf5ab020e655616be435092e3f81d2fdbf`
 
 Post-deploy verification: graceful warm reboot into new `boot_id` retained all four library SHAs,
@@ -193,3 +193,32 @@ SetAttribute) plus TimerSlack/empty performance actions.
 Thread sampling during rear LiveView 1280×960 preview (threads=8, -O3) showed provider total CPU ~326% (not saturated) while `SWIspWorker` alone consumed ~50% and the eight `DebayerCpu` threads ~41–48% each. The serial work was `libyuv::NV12Scale(2104×1560 → 1280×960)` inside `DebayerCpu::process`. Added `DebayerCpuThread::scaleBand()`: when `needScale && threads_.size() > 1` and exact integer bands exist (`dstH % n == 0`, even band heights, `srcH*bandDstH % dstH == 0`, even source band height), NV12 scaling is split into bands and dispatched to the existing Debayer threads; otherwise the original single-threaded path is kept. For 1280×960 the code selects 6 bands of 160 output rows (260 source rows each, exact phase alignment).
 
 Interleaved A/B (O3 → PAR → PAR → O3, rear LiveView 1280×960): single-thread scaling 26.26 / 26.49 fps (avg **26.37**) → parallel scaling 29.84 / 29.84 fps (avg **29.84**, **+13.2%**, at the ~30 fps sensor ceiling). `SWIspWorker` CPU 50.1% → 17.4%; Debayer threads ~41–48% → ~54–64%. Clean build `DAND_WORK=/root/swarm_work/cam_clean_par_scale`, patch SHA `c7576c24...`, 24 files; deployed 4 libraries above; warm reboot retained all SHAs, `p33`=`e8f3653a...`, `p2`=`4d39e59f...`, post-reboot LiveView >28 fps / Open Camera >8 fps smoke passed, zero new tombstones, healthcheck 14/14.
+
+### PreviewFast fast-preview decimation path (2027-01-02)
+
+Building on `threads: 8`, `-O3` and parallel NV12 scaling, PreviewFast avoids full-resolution 13MP CPU
+debayer for preview-only frames when a large JPEG stream is merely configured in the session. It adds
+`controls::PreviewFast` (set by HAL when the request has no `HAL_PIXEL_FORMAT_BLOB` output buffer):
+`DebayerCpu` decimates the MTISP 10-bit source Bayer data 4× (`1048×780` from `4200×3120`) and debayers
+that region into the top-left of the output buffer (output stride unchanged); `FrameMetadata.fastPreview`
+instructs HAL `PostProcessorYuv` to scale from that fast region. Requests carrying a JPEG buffer and
+small/scale-needed streams (such as LiveView 1280×960) keep the normal path.
+
+- Clean full build `DAND_WORK=/root/swarm_work/cam_clean_fast_preview` (`STAGE=all rc=0` via original `setup_workdir.sh`),
+  source `src/`/`include/` identical to worktree and patch replay.
+- Patch `userspace/hal/camera/dandelion-libcamera.patch`: 96,089 B, 31 files, SHA-256
+  `85b7964e6c8a117af6c0b41c330d55af16593c0639a2c5e532addad240c14823`.
+- Current persisted 4 libraries on phone `/vendor` (SHA-256):
+  - `libcamera-base.so` (223,256 B): `66294821cf8c3b998eb327abd629ddc1ec864e7b95fce483db8821a52a875a78`
+  - `libcamera.so` (3,329,032 B): `bd6e550cdbe74b34ad5a6c41bf1c720bbdc8550dfb8298a561797f6010cc384b`
+  - `ipa_soft_simple.so` (493,144 B): `a5dd5826f1e12e92a03d54cda98c7525658eb08f9652f4908f1fe39aa4fe543c`
+  - `camera.libcamera.so` → `/vendor/lib64/hw/camera.redroid.so` (857,800 B): `01d49a9c0c413aac62bcadbe59b5580659b73b0d63c5216c42490921309fe792`
+
+Measured on phone (rear camera, front suspended, zero new tombstones): Open Camera provider CPU dropped
+from **479%–490% to 81%–83%** (~80% after warm reboot), preview fps rose from 9.14/9.30 to 9.91/10.02
+(dark scene exposure-limited at 1/10s). Preview image NCC vs baseline 0.9493; LiveView rear preview still
+29.81 fps; Open Camera continuous AF (`PASSIVE_FOCUSED`, `CONVERGED`) and 13MP JPEG (`4200×3120`, sharpness
+125.0 vs 119.6 baseline) verified. With Open Camera `preference_lock_orientation=portrait` (needed while the
+SCP accelerometer stack is absent so the app supplies rotation 90 instead of 0), 13MP JPEG EXIF Orientation
+is tag 6 and upright. Verified persistent across a 98.2 s graceful warm reboot into new `boot_id` with
+`p33`=`e8f3653a...`, `p2`=`4d39e59f...`, and `healthcheck_930.py` 14/14 `[PASS]`.

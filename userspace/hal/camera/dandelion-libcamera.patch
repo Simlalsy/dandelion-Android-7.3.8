@@ -25,6 +25,42 @@ index 9835fd7..ee9b679 100644
  template<typename T>
  decltype(auto) abs_diff(const T &a, const T &b)
  {
+diff --git a/include/libcamera/framebuffer.h b/include/libcamera/framebuffer.h
+index 723525d..a6066a0 100644
+--- a/include/libcamera/framebuffer.h
++++ b/include/libcamera/framebuffer.h
+@@ -36,6 +36,7 @@ struct FrameMetadata {
+ 	Status status;
+ 	unsigned int sequence;
+ 	uint64_t timestamp;
++	bool fastPreview = false;
+ 
+ 	Span<Plane> planes() { return planes_; }
+ 	Span<const Plane> planes() const { return planes_; }
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index fe6f9a1..2a29480 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -51,6 +51,7 @@ struct DebayerParams {
+ 	std::array<RGB<float>, SwIspStats::kAwbZonesX * SwIspStats::kAwbZonesY>
+ 		flareStatsZoneGains = {};
+ 	/* Per-request trigger plus actual delayed sensor codes, not AE proposals. */
++	bool previewFast = false;
+ 	bool burstCapture = false;
+ 	uint32_t burstMode = 0, burstFrames = 4;
+ 	int32_t burstExposure = 0;
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index c1d524e..4de0203 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -102,6 +102,7 @@ private:
+ 	void inputReady(FrameBuffer *input);
+ 	void outputReady(FrameBuffer *output);
+ 	std::map<uint32_t, std::pair<uint32_t, uint32_t>> burstRequests_;
++	std::map<uint32_t, bool> previewFastRequests_;
+ 	std::unique_ptr<Debayer> debayer_;
+ 	Thread ispWorkerThread_;
+ 	SharedMemObject<DebayerParams> sharedParams_;
 diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
 index 58a17b6..4f4abf0 100644
 --- a/include/libcamera/internal/software_isp/swisp_stats.h
@@ -271,7 +307,7 @@ index 14ceb3b..50bdeda 100644
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_TRIGGER, afTrigger);
  
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index c8aaaac..2190208 100644
+index c8aaaac..d1edcc3 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
 @@ -462,14 +462,10 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
@@ -316,9 +352,21 @@ index c8aaaac..2190208 100644
  		if (!fd.isValid()) {
  			LOG(HAL, Fatal) << "No valid fd";
  			return nullptr;
-@@ -1050,12 +1054,21 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+@@ -1042,20 +1046,33 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 	bool still = settings.getEntry(ANDROID_CONTROL_CAPTURE_INTENT, &intent) &&
+ 		     *intent.data.u8 == ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
+ 	bool stillOutput = false;
++	bool hasJpeg = false;
+ 	for (const auto &buffer : descriptor->buffers_) {
+ 		const int format = buffer.stream->camera3Stream()->format;
+ 		stillOutput |= format == HAL_PIXEL_FORMAT_BLOB ||
+ 			       format == HAL_PIXEL_FORMAT_YCbCr_420_888;
++		hasJpeg |= format == HAL_PIXEL_FORMAT_BLOB;
+ 	}
  	if (camera_->controls().count(&controls::BurstCapture))
  		controls.set(controls::BurstCapture, still && stillOutput);
++	if (camera_->controls().count(&controls::PreviewFast))
++		controls.set(controls::PreviewFast, !hasJpeg);
  	camera_metadata_ro_entry_t entry;
 -	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
 -		const int32_t *data = entry.data.i32;
@@ -344,7 +392,7 @@ index c8aaaac..2190208 100644
  	}
  
  	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry) &&
-@@ -1073,6 +1086,66 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+@@ -1073,6 +1090,66 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
  		controls.set(controls::draft::FaceDetectMode, data[0]);
  	}
  
@@ -411,7 +459,7 @@ index c8aaaac..2190208 100644
  	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
  		const int32_t data = *entry.data.i32;
  		int32_t testPatternMode = controls::draft::TestPatternModeOff;
-@@ -1751,14 +1824,47 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1751,14 +1828,47 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
  	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
  
@@ -465,7 +513,7 @@ index c8aaaac..2190208 100644
  
  	value = ANDROID_CONTROL_AF_TRIGGER_IDLE;
  	resultMetadata->addEntry(ANDROID_CONTROL_AF_TRIGGER, value);
-@@ -1799,7 +1905,23 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1799,7 +1909,23 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  	float focal_length = capabilities_.focalLength();
  	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
  
@@ -489,7 +537,7 @@ index c8aaaac..2190208 100644
  	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
  
  	value = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
-@@ -1850,6 +1972,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1850,6 +1976,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  		resultMetadata->addEntry(ANDROID_SENSOR_FRAME_DURATION,
  					 *frameDuration * 1000);
  
@@ -915,6 +963,49 @@ index 2754ce8..31b52bb 100644
  	{
  	}
  
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index a84fba3..a054e07 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -75,6 +75,9 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	 */
+ 	const Size chroma((destinationSize_.width + 1) / 2,
+ 			  (destinationSize_.height + 1) / 2);
++	const bool fastPreview = source.metadata().fastPreview;
++	const unsigned int srcWidth = fastPreview ? ((sourceSize_.width / 4) & ~3U) : sourceSize_.width;
++	const unsigned int srcHeight = fastPreview ? (sourceSize_.height / 4) : sourceSize_.height;
+ 	int ret;
+ 
+ 	if (destination->numPlanes() == 2) {
+@@ -82,7 +85,7 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 					sourceStride_[0],
+ 					sourceMapped.planes()[1].data(),
+ 					sourceStride_[1],
+-					sourceSize_.width, sourceSize_.height,
++					srcWidth, srcHeight,
+ 					destination->plane(0).data(),
+ 					destination->stride(0),
+ 					destination->plane(1).data(),
+@@ -100,7 +103,7 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	} else {
+ 		ret = libyuv::ScalePlane(sourceMapped.planes()[0].data(),
+ 					 sourceStride_[0],
+-					 sourceSize_.width, sourceSize_.height,
++					 srcWidth, srcHeight,
+ 					 destination->plane(0).data(),
+ 					 destination->stride(0),
+ 					 destinationSize_.width,
+@@ -109,8 +112,8 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 		if (!ret)
+ 			ret = libyuv::UVScale(sourceMapped.planes()[1].data(),
+ 					      sourceStride_[1],
+-					      (sourceSize_.width + 1) / 2,
+-					      (sourceSize_.height + 1) / 2,
++					      (srcWidth + 1) / 2,
++					      (srcHeight + 1) / 2,
+ 					      chroma_.data(), chroma.width * 2,
+ 					      chroma.width, chroma.height,
+ 					      libyuv::FilterMode::kFilterBilinear);
 diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
 index 8186642..8c2189d 100644
 --- a/src/ipa/libipa/camera_sensor_helper.cpp
@@ -1475,6 +1566,36 @@ index a649957..99e92be 100644
      'awb.cpp',
      'agc.cpp',
      'blc.cpp',
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 0bd2f82..a3ce401 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -179,6 +179,7 @@ int IPASoftSimple::init(const IPASettings &settings,
+ 
+ 	ControlInfoMap::Map ctrlMap = context_.ctrlMap;
+ 	ctrlMap[&controls::BurstCapture] = ControlInfo(false, true, false);
++	ctrlMap[&controls::PreviewFast] = ControlInfo(false, true, false);
+ 	*ipaControls = ControlInfoMap(std::move(ctrlMap), controls::controls);
+ 
+ 	/*
+diff --git a/src/libcamera/control_ids_core.yaml b/src/libcamera/control_ids_core.yaml
+index 4d40492..7616693 100644
+--- a/src/libcamera/control_ids_core.yaml
++++ b/src/libcamera/control_ids_core.yaml
+@@ -22,6 +22,13 @@ controls:
+ 
+         \sa ExposureTimeMode AnalogueGainMode
+ 
++  - PreviewFast:
++      type: bool
++      direction: in
++      description: |
++        Request a reduced-resolution debayer output for large preview-only
++        frames. The HAL sets this on requests without a JPEG output buffer.
++
+   - AeState:
+       type: int32_t
+       direction: out
 diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
 index f5a7c50..6879e4a 100644
 --- a/src/libcamera/pipeline/simple/simple.cpp
@@ -1662,7 +1783,7 @@ index 2804315..4338c82 100644
  			.unitCellSize = { 3000, 3000 },
  			.testPatternModes =  {
 diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
-index fd41b56..d6036bc 100644
+index fd41b56..20bb44c 100644
 --- a/src/libcamera/software_isp/debayer_cpu.cpp
 +++ b/src/libcamera/software_isp/debayer_cpu.cpp
 @@ -29,6 +29,9 @@
@@ -1693,7 +1814,7 @@ index fd41b56..d6036bc 100644
  	unsigned int lineBufferPadding_;
  	unsigned int lineBufferIndex_;
  	unsigned int inputPadding_;
-@@ -753,12 +759,41 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+@@ -753,12 +759,63 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
  	 */
  	params_.gamma = 1.0;
  
@@ -1738,10 +1859,32 @@ index fd41b56..d6036bc 100644
 +		bounceNv12_.resize(static_cast<size_t>(inputSize_.width) * inputSize_.height * 3 / 2);
 +	else
 +		bounceNv12_.clear();
++
++	fastRaw_.clear();
++	fastW_ = 0;
++	fastH_ = 0;
++	fastRawStride_ = 0;
++	if (yuvOutput_ && !swapUV_ && unpackMtisp_ &&
++	    inputConfig_.patternSize.height == 2 && inputConfig_.patternSize.width == 4 &&
++	    outputSize_.width >= 3000 && outputSize_.height >= 2000 &&
++	    outputSize_.width % 4 == 0 && outputSize_.height % 4 == 0 &&
++	    defaultWindow_.width == static_cast<int>(outputSize_.width) &&
++	    defaultWindow_.height == static_cast<int>(outputSize_.height) &&
++	    defaultWindow_.x % 4 == 0 && defaultWindow_.y % 2 == 0) {
++		const unsigned int fastW = (outputSize_.width / 4) & ~3U;
++		const unsigned int fastH = outputSize_.height / 4;
++		const unsigned int fastStride = ((fastW * 5 / 4) + 3) & ~3U;
++		if (fastW >= 16 && fastH >= 4 && (fastH & 1) == 0) {
++			fastW_ = fastW;
++			fastH_ = fastH;
++			fastRawStride_ = fastStride;
++			fastRaw_.assign(16 + static_cast<size_t>(fastRawStride_) * fastH_ + 16, 0);
++		}
++	}
  
  	/*
  	 * Set the stats window to the whole processed window. Its coordinates are
-@@ -791,6 +826,7 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+@@ -791,6 +848,7 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
  void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  {
  	Debayer::DebayerInputConfig &inputConfig = debayer_->inputConfig_;
@@ -1749,7 +1892,7 @@ index fd41b56..d6036bc 100644
  
  	yStart_ = yStart;
  	yEnd_ = yEnd;
-@@ -798,7 +834,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -798,7 +856,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  	/* pad with patternSize.Width on both left and right side */
  	inputPadding_ = inputConfig.patternSize.width * inputConfig.bpp / 8;
  	lineBufferPadding_ = inputPadding_;
@@ -1758,7 +1901,7 @@ index fd41b56..d6036bc 100644
  			    2 * lineBufferPadding_;
  
  	/*
-@@ -807,9 +843,10 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -807,9 +865,10 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  	 */
  	if (debayer_->unpackMtisp_) {
  		lineBufferPadding_ = inputConfig.patternSize.width * sizeof(uint16_t);
@@ -1770,7 +1913,7 @@ index fd41b56..d6036bc 100644
  
  	copyInput_ = enableInputMemcpy_ || debayer_->unpackMtisp_;
  
-@@ -824,7 +861,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -824,7 +883,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  				   : 0);
  
  	for (std::vector<uint8_t> &line : rgbLines_)
@@ -1779,7 +1922,7 @@ index fd41b56..d6036bc 100644
  
  	if (copyInput_) {
  		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
-@@ -832,6 +869,14 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -832,6 +891,14 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  	}
  }
  
@@ -1794,7 +1937,7 @@ index fd41b56..d6036bc 100644
  /*
   * Get width and height at which the bayer-pattern repeats.
   * Return pattern-size or an empty Size for an unsupported inputFormat.
-@@ -894,15 +939,16 @@ void DebayerCpuThread::copyLine(unsigned int index, const uint8_t *linePointers[
+@@ -894,15 +961,16 @@ void DebayerCpuThread::copyLine(unsigned int index, const uint8_t *linePointers[
  				       static_cast<ptrdiff_t>(debayer_->inputConfig_.stride);
  		const int *shift = debayer_->blackShift_[(firstRow_ + rows) & 1];
  
@@ -1814,7 +1957,7 @@ index fd41b56..d6036bc 100644
  	}
  
  	linePointers[line] = buffer + lineBufferPadding_;
-@@ -971,7 +1017,7 @@ void DebayerCpuThread::storeYuvLines(uint8_t *dstY, uint8_t *dstUV)
+@@ -971,7 +1039,7 @@ void DebayerCpuThread::storeYuvLines(uint8_t *dstY, uint8_t *dstUV)
  
  	const unsigned int width = debayer_->window_.width;
  	const unsigned int uIndex = debayer_->swapUV_ ? 1 : 0;
@@ -1823,7 +1966,7 @@ index fd41b56..d6036bc 100644
  	const uint8_t *rgb0 = rgbLines_[0].data();
  	const uint8_t *rgb1 = rgbLines_[1].data();
  
-@@ -1013,9 +1059,9 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+@@ -1013,9 +1081,9 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
  	firstRowSrc_ = src;
  	firstRow_ = window.y + yStart_;
  	/* Adjust dst for yStart_ */
@@ -1835,7 +1978,7 @@ index fd41b56..d6036bc 100644
  
  	if (debayer_->inputConfig_.patternSize.height == 2)
  		process2(frame, src, dst, dstUV);
-@@ -1028,10 +1074,31 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+@@ -1028,10 +1096,31 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
  	debayer_->workPendingCv_.notify_one();
  }
  
@@ -1868,7 +2011,7 @@ index fd41b56..d6036bc 100644
  	unsigned int inputStride = debayer_->inputConfig_.stride;
  	Rectangle &window = debayer_->window_;
  	unsigned int yEnd = yEnd_;
-@@ -1102,7 +1169,7 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+@@ -1102,7 +1191,7 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
  
  void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
  {
@@ -1877,7 +2020,7 @@ index fd41b56..d6036bc 100644
  	unsigned int inputStride = debayer_->inputConfig_.stride;
  
  	/*
-@@ -1252,10 +1319,26 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+@@ -1252,10 +1341,26 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
  	params_ = params;
  }
  
@@ -1905,7 +2048,14 @@ index fd41b56..d6036bc 100644
  {
  	FrameBuffer *output = outputs[0];
  
-@@ -1278,27 +1361,77 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+@@ -1272,33 +1377,128 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+ 	metadata.status = input->metadata().status;
+ 	metadata.sequence = input->metadata().sequence;
+ 	metadata.timestamp = input->metadata().timestamp;
++	metadata.fastPreview = false;
+ 
+ 	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
+ 	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
  	if (!in.isValid() || !out.isValid()) {
  		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
  		metadata.status = FrameMetadata::FrameError;
@@ -1932,28 +2082,70 @@ index fd41b56..d6036bc 100644
 +	const bool needScale = srcRect.width != outputSize_.width ||
 +			       srcRect.height != outputSize_.height;
 +
-+	window_ = srcRect;
-+	renderStride_ = needScale ? srcRect.width : outputConfig_.stride;
-+	stats_->setWindow(Rectangle(srcRect.size()));
++	const bool fastPreview = params.previewFast && !needScale && !fastRaw_.empty() &&
++				srcRect.x == defaultWindow_.x && srcRect.y == defaultWindow_.y &&
++				srcRect.width == outputSize_.width &&
++				srcRect.height == outputSize_.height &&
++				(srcRect.x % 4) == 0;
++	const unsigned int savedInputStride = inputConfig_.stride;
++	Rectangle procRect = srcRect;
++	unsigned int procStride = needScale ? srcRect.width : outputConfig_.stride;
++	unsigned int procInputStride = savedInputStride;
++	if (fastPreview) {
++		const unsigned int groups = fastW_ / 4;
++		const unsigned int srcBaseX = srcRect.x;
++		const unsigned int srcBaseY = srcRect.y;
++		const uint8_t *raw = in.planes()[0].data();
++		for (unsigned int y = 0; y < fastH_; y++) {
++			const unsigned int sy = srcBaseY + (y / 2) * 8 + (y % 2);
++			const uint8_t *row = raw + static_cast<size_t>(sy) * savedInputStride +
++					     (srcBaseX / 4) * 5;
++			uint8_t *dst = fastRaw_.data() + 16 +
++				       static_cast<size_t>(y) * fastRawStride_;
++			for (unsigned int k = 0; k < groups; k++) {
++				const uint8_t *ga = row + k * 20;
++				const uint8_t *gb = ga + 10;
++				const unsigned int p0 = ga[0] | ((ga[1] & 0x03) << 8);
++				const unsigned int p1 = (ga[1] >> 2) | ((ga[2] & 0x0f) << 6);
++				const unsigned int p2 = gb[0] | ((gb[1] & 0x03) << 8);
++				const unsigned int p3 = (gb[1] >> 2) | ((gb[2] & 0x0f) << 6);
++				uint8_t *d = dst + k * 5;
++				d[0] = p0 & 0xff;
++				d[1] = ((p0 >> 8) & 0x03) | ((p1 & 0x3f) << 2);
++				d[2] = ((p1 >> 6) & 0x0f) | ((p2 & 0x0f) << 4);
++				d[3] = ((p2 >> 4) & 0x3f) | ((p3 & 0x03) << 6);
++				d[4] = (p3 >> 2) & 0xff;
++			}
++		}
++		procRect = Rectangle(0, 0, fastW_, fastH_);
++		procStride = outputConfig_.stride;
++		procInputStride = fastRawStride_;
++		metadata.fastPreview = true;
++	}
++
++	window_ = procRect;
++	renderStride_ = procStride;
++	inputConfig_.stride = procInputStride;
++	stats_->setWindow(Rectangle(procRect.size()));
 +
 +	const unsigned int patH = inputConfig_.patternSize.height;
 +	const unsigned int patW = inputConfig_.patternSize.width;
-+	unsigned int lineLength = srcRect.width * inputConfig_.bpp / 8 +
++	unsigned int lineLength = procRect.width * inputConfig_.bpp / 8 +
 +				  2 * patW * inputConfig_.bpp / 8;
 +	if (unpackMtisp_)
-+		lineLength = srcRect.width * sizeof(uint16_t) +
++		lineLength = procRect.width * sizeof(uint16_t) +
 +			     2 * patW * sizeof(uint16_t);
 +
 +	unsigned int yStart = 0;
-+	unsigned int linesPerThread = (srcRect.height / threads_.size()) & ~(patH - 1);
++	unsigned int linesPerThread = (procRect.height / threads_.size()) & ~(patH - 1);
 +	if (!linesPerThread)
 +		linesPerThread = patH;
 +	for (size_t i = 0; i + 1 < threads_.size(); i++) {
-+		unsigned int yEnd = std::min(yStart + linesPerThread, static_cast<unsigned int>(srcRect.height));
++		unsigned int yEnd = std::min(yStart + linesPerThread, static_cast<unsigned int>(procRect.height));
 +		threads_[i]->setFrameRange(yStart, yEnd, lineLength);
 +		yStart = yEnd;
 +	}
-+	threads_.back()->setFrameRange(yStart, srcRect.height, lineLength);
++	threads_.back()->setFrameRange(yStart, procRect.height, lineLength);
 +
 +	/* The chroma plane of YUV outputs may be part of the first plane. */
 +	uint8_t *outDst = out.planes()[0].data();
@@ -1984,15 +2176,17 @@ index fd41b56..d6036bc 100644
 -			      ? out.planes()[1].data()
 -			      : dst + outputConfig_.stride * window_.height;
 -
++	const uint8_t *processInput = fastPreview ? fastRaw_.data() + 16
++						     : in.planes()[0].data();
  	for (auto &thread : threads_)
  		thread->invokeMethod(&DebayerCpuThread::process,
  				     ConnectionTypeQueued, frame,
 -				     in.planes()[0].data(), dst, dstUV);
-+				     in.planes()[0].data(), renderDst, renderDstUV);
++				     processInput, renderDst, renderDstUV);
  
  	{
  		MutexLocker locker(workPendingMutex_);
-@@ -1307,6 +1440,76 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+@@ -1307,6 +1507,76 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
  		});
  	}
  
@@ -2069,8 +2263,21 @@ index fd41b56..d6036bc 100644
  	for (unsigned int i = 0; i < metadata.planes().size(); i++)
  		metadata.planes()[i].bytesused = out.planes()[i].size();
  
+@@ -1321,6 +1591,12 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+ 	 * \todo Pass real bufferId once stats buffer passing is changed.
+ 	 */
+ 	stats_->finishFrame(frame, 0);
++	if (fastPreview) {
++		window_ = srcRect;
++		renderStride_ = needScale ? srcRect.width : outputConfig_.stride;
++		inputConfig_.stride = savedInputStride;
++		stats_->setWindow(Rectangle(srcRect.size()));
++	}
+ 	outputBufferReady.emit(output);
+ 	inputBufferReady.emit(input);
+ }
 diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
-index 1421d59..276e97e 100644
+index 1421d59..8bf606b 100644
 --- a/src/libcamera/software_isp/debayer_cpu.h
 +++ b/src/libcamera/software_isp/debayer_cpu.h
 @@ -45,6 +45,7 @@ public:
@@ -2081,7 +2288,7 @@ index 1421d59..276e97e 100644
  	int start() override;
  	void stop() override;
  	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
-@@ -162,6 +163,24 @@ private:
+@@ -162,6 +163,29 @@ private:
  	debayerFn debayer2_;
  	debayerFn debayer3_;
  	Rectangle window_;
@@ -2092,6 +2299,11 @@ index 1421d59..276e97e 100644
 +	unsigned int maxLineWidth_ = 0;
 +	unsigned int renderStride_ = 0;
 +	std::vector<uint8_t> bounceNv12_;
++	/* Decimated raw buffer for large preview-only frames. */
++	std::vector<uint8_t> fastRaw_;
++	unsigned int fastW_ = 0;
++	unsigned int fastH_ = 0;
++	unsigned int fastRawStride_ = 0;
 +	/* Parallel NV12 scaling state (used by DebayerCpuThread::scaleBand). */
 +	const uint8_t *scaleSrcY_ = nullptr;
 +	const uint8_t *scaleSrcUV_ = nullptr;
@@ -2119,6 +2331,38 @@ index 5737e6f..eb7583e 100644
  	       name.substr(prefix.size(), hashLength).find_first_not_of("0123456789abcdef") ==
  		       std::string_view::npos &&
  	       name.substr(suffixOffset).find_first_not_of(
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 2b64f05..b8cfbd0 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -361,6 +361,8 @@ void SoftwareIsp::queueRequest(const uint32_t frame, const ControlList &controls
+ 		const BurstOptions options = BurstOptions::read();
+ 		burstRequests_[frame] = { static_cast<uint32_t>(options.mode), options.frames };
+ 	}
++	if (controls.get(controls::PreviewFast).value_or(false))
++		previewFastRequests_[frame] = true;
+ 	ipa_->queueRequest(frame, controls);
+ }
+ 
+@@ -457,6 +459,7 @@ void SoftwareIsp::stop()
+ 
+ 	ipa_->stop();
+ 	burstRequests_.clear();
++	previewFastRequests_.clear();
+ 
+ 	for (auto buffer : queuedOutputBuffers_) {
+ 		buffer->_d()->cancel();
+@@ -486,6 +489,10 @@ void SoftwareIsp::process(uint32_t frame, FrameBuffer *input,
+ {
+ 	ipa_->computeParams(frame);
+ 	DebayerParams params = debayerParams_;
++	auto fast = previewFastRequests_.find(frame);
++	params.previewFast = fast != previewFastRequests_.end();
++	if (fast != previewFastRequests_.end())
++		previewFastRequests_.erase(fast);
+ 	auto trigger = burstRequests_.find(frame);
+ 	params.burstCapture = trigger != burstRequests_.end();
+ 	if (params.burstCapture) {
 diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
 index 78a623d..dfda482 100644
 --- a/src/libcamera/software_isp/swstats_cpu.cpp

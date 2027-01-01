@@ -1,3 +1,5 @@
 #!/system/bin/sh
-# Graceful reboot into r48 Recovery from inside Redroid Android.
+# Graceful warm reboot (zz930-reboot-recovery) with full filesystem sync before kernel_restart.
+# Sync here plus in-kernel ksys_sync_helper in reboot_notifier guarantee no dirty-page loss.
+sync
 echo 1 > /sys/module/dandelion_normal_reboot/parameters/recovery_reboot

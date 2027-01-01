@@ -1,4 +1,5 @@
 #!/system/bin/sh
-# Graceful warm reboot from inside Redroid Android back into Android p33 boot.
-# Bypasses child PID-namespace sys_reboot() trap via kernel module kernel_restart(NULL).
+# Graceful warm reboot (zz930-reboot-android) with full filesystem sync before kernel_restart.
+# Sync here plus in-kernel ksys_sync_helper in reboot_notifier guarantee no dirty-page loss.
+sync
 echo 1 > /sys/module/dandelion_normal_reboot/parameters/normal_reboot

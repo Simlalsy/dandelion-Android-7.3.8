@@ -108,6 +108,80 @@ class HealthcheckUnitTest(unittest.TestCase):
         self.assertEqual(hc.parse_gateway_from_dumpsys_connectivity(conn, "wlan0"), "192.168.10.1")
         self.assertIsNone(hc.parse_gateway_from_dumpsys_connectivity("0.0.0.0/0 -> 999.999.1.1 wlan0", "wlan0"))
 
+    def test_evaluate_hardware_feature_set(self):
+        good = {
+            "android.hardware.camera.flash",
+            "android.hardware.camera.front",
+            "android.hardware.touchscreen.multitouch.jazzhand",
+        }
+        r1 = hc.evaluate_hardware_feature_set(good)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["missing"], [])
+        r2 = hc.evaluate_hardware_feature_set(good | {"android.hardware.sensor.accelerometer"})
+        self.assertFalse(r2["ok"])
+        self.assertEqual(r2["unwanted_present"], ["android.hardware.sensor.accelerometer"])
+        r3 = hc.evaluate_hardware_feature_set(set())
+        self.assertFalse(r3["ok"])
+        self.assertEqual(len(r3["missing"]), 3)
+        parsed = hc.evaluate_hardware_features("feature:android.hardware.camera.flash\nfeature:android.hardware.camera.front\nfeature:android.hardware.touchscreen.multitouch.jazzhand\n")
+        self.assertTrue(parsed["ok"])
+
+    def test_run_healthcheck_optional_hardware_features_flag(self):
+        good_pm = (
+            "feature:android.hardware.camera.flash\n"
+            "feature:android.hardware.camera.front\n"
+            "feature:android.hardware.touchscreen.multitouch.jazzhand\n"
+        )
+
+        def make_runner(pm_text):
+            class FakeR:
+                def __init__(self):
+                    self.pm_calls = 0
+
+                def root_sh(self, script):
+                    if script.startswith("pm list features"):
+                        self.pm_calls += 1
+                        return pm_text
+                    # Minimal pass dataset for default run_healthcheck
+                    return (
+                        f"=== BOOT_SHA ===\n{hc.DEFAULT_EXPECTED_BOOT_SHA}  boot\n"
+                        f"=== REC_SHA ===\n{hc.EXPECTED_RECOVERY_SHA}  rec\n"
+                        "=== GPU_MODS ===\npvrsrvkm 1 0 - Live\npvr7_compat 1 0 pvrsrvkm - Live\n"
+                        "=== WLAN_STATE ===\nup\n1\n"
+                        "=== WIFI_SVC ===\nWi-Fi is enabled\n"
+                        "=== CONN ===\n0.0.0.0/0 -> 192.168.10.1 wlan0\n"
+                        "=== BT_STATE ===\nstate: ON\n"
+                        "=== CAM_SVC ===\nrunning\n"
+                        "=== CAM_COUNT ===\nNumber of camera devices: 2\n"
+                        "=== GNSS_SVC ===\nrunning\n"
+                        "=== POWER_SETTINGS ===\nSTAYON=0\nTIMEOUT=60000\nmWakefulness=Asleep\nBRIGHT=0\n"
+                        "=== AUDIO_PERM ===\nRECORD_AUDIO: deny\n"
+                        "=== SD_BLOCK_PRESENT ===\nno\n"
+                        "=== TOMB_NEWEST ===\ntombstone_41\n"
+                    )
+
+                def shell_sh(self, script):
+                    if "ping" in script:
+                        return "2 packets transmitted, 2 received, 0% packet loss"
+                    return ""
+
+            return FakeR()
+
+        r_default = make_runner("")
+        rep0 = hc.run_healthcheck(r_default)
+        self.assertTrue(rep0["ok"], rep0)
+        self.assertEqual(r_default.pm_calls, 0, "pm list features should not run unless flag requested")
+
+        r_ok = make_runner(good_pm)
+        rep1 = hc.run_healthcheck(r_ok, require_hardware_features=True)
+        self.assertTrue(rep1["ok"], rep1)
+        self.assertEqual(r_ok.pm_calls, 1)
+
+        r_bad = make_runner(good_pm + "feature:android.hardware.sensor.accelerometer\n")
+        rep2 = hc.run_healthcheck(r_bad, require_hardware_features=True)
+        self.assertFalse(rep2["ok"])
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

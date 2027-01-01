@@ -243,8 +243,34 @@ def _first_sha(sec):
     return m.group(1).lower() if m else None
 
 
+
+
+def evaluate_hardware_feature_set(features: set):
+    must_have = {
+        "android.hardware.camera.flash",
+        "android.hardware.camera.front",
+        "android.hardware.touchscreen.multitouch.jazzhand",
+    }
+    must_not_have = {
+        "android.hardware.sensor.accelerometer",
+        "android.hardware.sensor.compass",
+    }
+    missing = sorted(must_have - features)
+    unwanted = sorted(must_not_have & features)
+    return {"ok": not missing and not unwanted, "missing": missing, "unwanted_present": unwanted}
+
+
+def evaluate_hardware_features(pm_features_text: str):
+    s = set()
+    for ln in pm_features_text.splitlines():
+        ln = ln.strip()
+        if ln.startswith("feature:"):
+            s.add(ln[len("feature:"):].strip())
+    return evaluate_hardware_feature_set(s)
+
 def run_healthcheck(runner: AdbRunner, expect_boot_sha: str = DEFAULT_EXPECTED_BOOT_SHA,
-                    require_asleep: bool = False, max_tombstone: str = None) -> dict:
+                    require_asleep: bool = False, max_tombstone: str = None,
+                    require_hardware_features: bool = False) -> dict:
     rtxt = runner.root_sh(ROOT_SCRIPT)
     stxt = runner.shell_sh(SHELL_SCRIPT)
     gw_ip = parse_gateway_from_dumpsys_connectivity(_section(rtxt, "CONN")) or parse_default_gateway(_section(stxt, "ROUTE_HEX"))
@@ -336,6 +362,12 @@ def run_healthcheck(runner: AdbRunner, expect_boot_sha: str = DEFAULT_EXPECTED_B
     iin_m = re.search(r'(\d+)', _section(rtxt, "CHARGER"))
     add("battery_charging_policy", True, f"level={lvl_m.group(1) if lvl_m else '?'}%, status={st_m.group(1) if st_m else '?'}, iin_limit_uA={iin_m.group(1) if iin_m else '?'}", severity="info")
 
+    if require_hardware_features:
+        ftxt = runner.root_sh("pm list features 2>/dev/null\n")
+        fres = evaluate_hardware_features(ftxt)
+        add("hardware_feature_flags_aligned", fres["ok"],
+            f"missing={fres['missing']}, unwanted_present={fres['unwanted_present']}", severity="required")
+
     required_ok = all(c["ok"] for c in checks if c["severity"] == "required")
     return {
         "ok": required_ok,
@@ -350,12 +382,13 @@ def main(argv=None):
     ap.add_argument("--expect-boot-sha", default=DEFAULT_EXPECTED_BOOT_SHA)
     ap.add_argument("--require-asleep", action="store_true")
     ap.add_argument("--max-tombstone", default=None, help="e.g. tombstone_41 (fail if newer tombstone exists)")
+    ap.add_argument("--require-hardware-features", action="store_true", help="Require dandelion feature XML alignment (camera.flash/front, multitouch jazzhand, unavailable motion sensors)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
     runner = AdbRunner(serial=args.serial)
     try:
-        rep = run_healthcheck(runner, args.expect_boot_sha, args.require_asleep, args.max_tombstone)
+        rep = run_healthcheck(runner, args.expect_boot_sha, args.require_asleep, args.max_tombstone, require_hardware_features=args.require_hardware_features)
     except (subprocess.TimeoutExpired, RuntimeError, OSError) as e:
         msg = redact_text(str(e))
         if args.json:

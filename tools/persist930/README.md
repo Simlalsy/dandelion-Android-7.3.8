@@ -10,7 +10,7 @@
 |---|---|
 | `persist_device.py` | 主控：`--status` 只读状态；`--apply` 把 drop-in 写入 p41 并把持久化 #930 boot 刷入 p33；`--rollback` 恢复 stock #219；`--boot-android` / `--normal-reboot` / `--to-recovery` 由 recovery 或 Android 内热重启；`--verify LABEL [--cycle] [--open-ap SSID]` Android 启动后的自检。 |
 | `adb_session.py` | 无个人路径/序列号的 adb 会话辅助：恢复模式 transport 选择、stock r48 recovery 身份守卫、root shell via stdin。`persist_device.py` 不再导入 `run930`。 |
-| `rollback_all.py` | 一键完整回滚：还在 Android 时先卸载 LiveView，热重启到 recovery；**先自动处理相机层**（优先按 `p41` 上 `/data/vendor/cam930_backup/manifest.tsv` 精准恢复/删除，无 manifest 时按已知相机 drop-in 清单 + `pre_lists` 移除 `dandelion-camera.rc`、`gc5035.ko` 等相机文件，绝不碰基础层自有的 `zz930hal-prep.sh`）；再执行基础 `persist_device.rollback()`；可 `--boot-android` 回到 stock #219。 |
+| `rollback_all.py` | 一键完整回滚：还在 Android 时先卸载 LiveView，热重启到 recovery；**先自动处理相机层**（优先按 `p41` 上 `/data/vendor/cam930_backup/manifest.tsv` 精准恢复/删除，无 manifest 时按已知相机 drop-in 清单 + `pre_lists` 移除 `dandelion-camera.rc`、`gc5035.ko` 等相机文件，绝不碰基础层自有的 `zz930hal-prep.sh`）；随后依次清理受管 SD `fstab.redroid`、`hostapd` drop-in 与硬件 feature XML（均在写盘前做 SHA 保护），最后执行基础 `persist_device.rollback()`；可 `--boot-android` 回到 stock #219。 |
 | `verify_persist.py` | 只读健康核验：对手机上的持久文件逐个 `sha256sum`，与本地 PC 工件/状态中的记录比较，同时核对 p33 boot SHA 与 p2 recovery SHA；不写手机。 |
 | `robust_adb_reboot.py` | Android 内通过 `/vendor/bin/zz930-reboot-android` 热重启后，自动修复 Windows 上 UDC rebind 导致的 adb 掉线并等待 `sys.boot_completed=1`。 |
 | `camhal_layer.py` | **可选的相机 drop-in 层**：仅依据本地 `camhal-state.json` 快照删除 LISTED 文件/目录并核对保护哈希与目录列表；不随仓库分发相机二进制。 |
@@ -117,11 +117,11 @@ python rollback_all.py --work-dir <本地工件> --skip-camera         # 强制�
 ## 7. 离线自测
 
 ```bash
-python -m py_compile adb_session.py camhal_layer.py persist_device.py rollback_all.py verify_persist.py robust_adb_reboot.py test_rollback_logic.py
+python -m py_compile adb_session.py camhal_layer.py feature_xml_layer.py hostapd_layer.py persist_device.py rollback_all.py verify_persist.py robust_adb_reboot.py test_rollback_logic.py
 python test_rollback_logic.py -v
 ```
 
-当前测试结果（真机整理环境最新实测）：**26 tests, OK**（含 `hostapd_layer` 新增 7 项离线测试）（Windows 与 WSL 均通过）。覆盖：基础清单共 38 个目标文件（25 个基础 drop-in + 6 个固定特殊文件 + 7 个 `.ko`），无重复、无任何 IR/consumerir 条目；模拟安装并回滚后 5 个目录列表与持久化的 `pre_lists` 完全一致，受保护文件与 `libwifi-hal.so`/`sim.rc` 恢复；旧版 IR 残留场景按预期失败、清理 4 文件后通过；相机层回滚顺序测试（证明不先回滚相机层时因 `gc5035.ko` 残留导致 `vendor/lib/modules-930` `rmdir` 非空失败；验证新顺序 manifest 回滚与已知 drop-in 回滚先于基础层回滚时 100% 还原列表；manifest 路径穿越拒绝）；以及 Recovery `p41` 执行函数（`rollback_from_p41_manifest` / `rollback_known_dropins`）的 mock `pd` 执行测试 5 项：无 manifest 单次读取后回退 `False`、有 manifest 时按挂载包装恢复/删除/归档、路径穿越在发出第二条写脚本前即抛错拦截、缺失 `P41_MOUNT_SESSION_OK` 挂载会话确认或 `CAM_KNOWN_DONE` 标记时 fail-closed 抛 `RuntimeError`、已知 drop-in 回滚尊重 `PRE_LIB64` 且不触碰基础层 `zz930hal-prep.sh`）。相机安装/回滚脚本本体另有真 `sh` 沙箱测试 `userspace/hal/camera/test_install_device_sandbox.py`（19 tests，Linux/WSL 下执行）。测试临时目录建在工具目录内并自动清除；未连接手机、未写设备。
+当前测试结果（真机整理环境最新实测）：**32 tests, OK**（含 `hostapd_layer` 与 `feature_xml_layer` 离线测试）（Windows 与 WSL 均通过）。覆盖：基础清单共 38 个目标文件（25 个基础 drop-in + 6 个固定特殊文件 + 7 个 `.ko`），无重复、无任何 IR/consumerir 条目；模拟安装并回滚后 5 个目录列表与持久化的 `pre_lists` 完全一致，受保护文件与 `libwifi-hal.so`/`sim.rc` 恢复；旧版 IR 残留场景按预期失败、清理 4 文件后通过；相机层回滚顺序测试（证明不先回滚相机层时因 `gc5035.ko` 残留导致 `vendor/lib/modules-930` `rmdir` 非空失败；验证新顺序 manifest 回滚与已知 drop-in 回滚先于基础层回滚时 100% 还原列表；manifest 路径穿越拒绝）；以及 Recovery `p41` 执行函数（`rollback_from_p41_manifest` / `rollback_known_dropins`）的 mock `pd` 执行测试 5 项：无 manifest 单次读取后回退 `False`、有 manifest 时按挂载包装恢复/删除/归档、路径穿越在发出第二条写脚本前即抛错拦截、缺失 `P41_MOUNT_SESSION_OK` 挂载会话确认或 `CAM_KNOWN_DONE` 标记时 fail-closed 抛 `RuntimeError`、已知 drop-in 回滚尊重 `PRE_LIB64` 且不触碰基础层 `zz930hal-prep.sh`）。相机安装/回滚脚本本体另有真 `sh` 沙箱测试 `userspace/hal/camera/test_install_device_sandbox.py`（4 tests，Linux/WSL 下执行）。测试临时目录建在工具目录内并自动清除；未连接手机、未写设备。
 
 SD 卡 `fstab.redroid` 回滚清理测试：
 

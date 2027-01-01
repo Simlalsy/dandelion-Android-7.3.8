@@ -611,5 +611,90 @@ class HostapdLayerRollbackTest(unittest.TestCase):
         ast.parse(src)
 
 
+
+class FeatureXmlLayerRollbackTest(unittest.TestCase):
+    def setUp(self):
+        import feature_xml_layer as fxl
+        self.fxl = fxl
+        self.rels = [fxl.FEATURE_XML_CAMERA_TOUCH_REL, fxl.FEATURE_XML_UNAVAILABLE_REL]
+
+    def _fake_pd(self, responses):
+        class FakePD:
+            def __init__(self):
+                self.bodies = []
+
+            def check(self, cond, msg=""):
+                if not cond:
+                    raise RuntimeError(msg)
+
+            def p41_mount_script(self, body):
+                return body
+
+            def run_rec_script(self, t, script, timeout=60):
+                self.bodies.append(script)
+                return responses[len(self.bodies) - 1]
+
+        return FakePD()
+
+    def test_plan_absent_and_partial_matching(self):
+        all_abs = {r: ("absent", None) for r in self.rels}
+        self.assertEqual(self.fxl.plan_feature_xml_removal(all_abs), [])
+        one = dict(all_abs)
+        one[self.rels[0]] = ("regular", self.fxl.FEATURE_XML_MANAGED_SHA256[self.rels[0]])
+        self.assertEqual(self.fxl.plan_feature_xml_removal(one), [self.rels[0]])
+
+    def test_modified_or_symlink_raises_without_writes(self):
+        h0 = self.fxl.FEATURE_XML_MANAGED_SHA256[self.rels[0]]
+        probe = f"P41_MOUNT_SESSION_OK\nFX_ST 0 REG {h0}\nFX_ST 1 REG " + "a" * 64 + "\n"
+        fake = self._fake_pd([probe, "P41_MOUNT_SESSION_OK\nFX_ALL_REMOVED\n"])
+        with self.assertRaises(ValueError):
+            self.fxl.rollback_feature_xmls(fake, object())
+        self.assertEqual(len(fake.bodies), 1)
+        self.assertNotIn("rm -f", fake.bodies[0])
+
+        probe_ln = f"P41_MOUNT_SESSION_OK\nFX_ST 0 NONREG\nFX_ST 1 ABSENT\n"
+        fake2 = self._fake_pd([probe_ln, ""])
+        with self.assertRaises(ValueError):
+            self.fxl.rollback_feature_xmls(fake2, object())
+        self.assertEqual(len(fake2.bodies), 1)
+
+    def test_all_absent_returns_absent_single_probe(self):
+        probe = "P41_MOUNT_SESSION_OK\nFX_ST 0 ABSENT\nFX_ST 1 ABSENT\n"
+        fake = self._fake_pd([probe])
+        self.assertEqual(self.fxl.rollback_feature_xmls(fake, object()), "absent")
+        self.assertEqual(len(fake.bodies), 1)
+        self.assertNotIn("rm -f", fake.bodies[0])
+
+    def test_both_removed_two_phase_verified(self):
+        probe = (
+            "P41_MOUNT_SESSION_OK\n"
+            f"FX_ST 0 REG {self.fxl.FEATURE_XML_MANAGED_SHA256[self.rels[0]]}\n"
+            f"FX_ST 1 REG {self.fxl.FEATURE_XML_MANAGED_SHA256[self.rels[1]]}\n"
+        )
+        fake = self._fake_pd([
+            probe,
+            f"P41_MOUNT_SESSION_OK\nFX_RM_OK {self.rels[0]}\nFX_RM_OK {self.rels[1]}\nFX_ALL_REMOVED\n",
+        ])
+        self.assertEqual(self.fxl.rollback_feature_xmls(fake, object()), "removed")
+        self.assertEqual(len(fake.bodies), 2)
+        self.assertIn("sha256sum", fake.bodies[1])
+        self.assertIn('rm -f "$f"', fake.bodies[1])
+
+    def test_missing_confirm_fails_closed(self):
+        probe = f"P41_MOUNT_SESSION_OK\nFX_ST 0 REG {self.fxl.FEATURE_XML_MANAGED_SHA256[self.rels[0]]}\nFX_ST 1 ABSENT\n"
+        fake = self._fake_pd([probe, "P41_MOUNT_SESSION_OK\nFX_RM_OK vendor/etc/permissions/zz930-camera-and-touch.xml\n"])
+        with self.assertRaises(RuntimeError):
+            self.fxl.rollback_feature_xmls(fake, object())
+
+    def test_rollback_all_calls_feature_xml_before_pd_rollback(self):
+        import ast
+        ra = Path(__file__).resolve().parent / "rollback_all.py"
+        src = ra.read_text(encoding="utf-8")
+        self.assertIn("fxl.rollback_feature_xmls(pd, t)", src)
+        self.assertLess(src.index("fxl.rollback_feature_xmls(pd, t)"), src.index("\n    pd.rollback()"))
+        ast.parse(src)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

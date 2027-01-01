@@ -1662,7 +1662,7 @@ index 2804315..4338c82 100644
  			.unitCellSize = { 3000, 3000 },
  			.testPatternModes =  {
 diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
-index fd41b56..f9bfd30 100644
+index fd41b56..d6036bc 100644
 --- a/src/libcamera/software_isp/debayer_cpu.cpp
 +++ b/src/libcamera/software_isp/debayer_cpu.cpp
 @@ -29,6 +29,9 @@
@@ -1675,15 +1675,17 @@ index fd41b56..f9bfd30 100644
  #include "mtisp.h"
  
  namespace libcamera {
-@@ -45,6 +48,7 @@ public:
+@@ -45,7 +48,9 @@ public:
  			 bool enableInputMemcpy);
  
  	void configure(unsigned int yStart, unsigned int yEnd);
 +	void setFrameRange(unsigned int yStart, unsigned int yEnd, unsigned int lineLength);
  	void process(uint32_t frame, const uint8_t *src, uint8_t *dst, uint8_t *dstUV);
++	void scaleBand();
  
  private:
-@@ -65,6 +69,7 @@ private:
+ 	void copyLine(unsigned int index, const uint8_t *linePointers[], unsigned int line);
+@@ -65,6 +70,7 @@ private:
  	unsigned int yStart_;
  	unsigned int yEnd_;
  	unsigned int lineBufferLength_;
@@ -1691,7 +1693,7 @@ index fd41b56..f9bfd30 100644
  	unsigned int lineBufferPadding_;
  	unsigned int lineBufferIndex_;
  	unsigned int inputPadding_;
-@@ -753,12 +758,41 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+@@ -753,12 +759,41 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
  	 */
  	params_.gamma = 1.0;
  
@@ -1739,7 +1741,7 @@ index fd41b56..f9bfd30 100644
  
  	/*
  	 * Set the stats window to the whole processed window. Its coordinates are
-@@ -791,6 +825,7 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+@@ -791,6 +826,7 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
  void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  {
  	Debayer::DebayerInputConfig &inputConfig = debayer_->inputConfig_;
@@ -1747,7 +1749,7 @@ index fd41b56..f9bfd30 100644
  
  	yStart_ = yStart;
  	yEnd_ = yEnd;
-@@ -798,7 +833,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -798,7 +834,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  	/* pad with patternSize.Width on both left and right side */
  	inputPadding_ = inputConfig.patternSize.width * inputConfig.bpp / 8;
  	lineBufferPadding_ = inputPadding_;
@@ -1756,7 +1758,7 @@ index fd41b56..f9bfd30 100644
  			    2 * lineBufferPadding_;
  
  	/*
-@@ -807,9 +842,10 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -807,9 +843,10 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  	 */
  	if (debayer_->unpackMtisp_) {
  		lineBufferPadding_ = inputConfig.patternSize.width * sizeof(uint16_t);
@@ -1768,7 +1770,7 @@ index fd41b56..f9bfd30 100644
  
  	copyInput_ = enableInputMemcpy_ || debayer_->unpackMtisp_;
  
-@@ -824,7 +860,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -824,7 +861,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  				   : 0);
  
  	for (std::vector<uint8_t> &line : rgbLines_)
@@ -1777,7 +1779,7 @@ index fd41b56..f9bfd30 100644
  
  	if (copyInput_) {
  		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
-@@ -832,6 +868,14 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+@@ -832,6 +869,14 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
  	}
  }
  
@@ -1792,7 +1794,7 @@ index fd41b56..f9bfd30 100644
  /*
   * Get width and height at which the bayer-pattern repeats.
   * Return pattern-size or an empty Size for an unsupported inputFormat.
-@@ -894,15 +938,16 @@ void DebayerCpuThread::copyLine(unsigned int index, const uint8_t *linePointers[
+@@ -894,15 +939,16 @@ void DebayerCpuThread::copyLine(unsigned int index, const uint8_t *linePointers[
  				       static_cast<ptrdiff_t>(debayer_->inputConfig_.stride);
  		const int *shift = debayer_->blackShift_[(firstRow_ + rows) & 1];
  
@@ -1812,7 +1814,7 @@ index fd41b56..f9bfd30 100644
  	}
  
  	linePointers[line] = buffer + lineBufferPadding_;
-@@ -971,7 +1016,7 @@ void DebayerCpuThread::storeYuvLines(uint8_t *dstY, uint8_t *dstUV)
+@@ -971,7 +1017,7 @@ void DebayerCpuThread::storeYuvLines(uint8_t *dstY, uint8_t *dstUV)
  
  	const unsigned int width = debayer_->window_.width;
  	const unsigned int uIndex = debayer_->swapUV_ ? 1 : 0;
@@ -1821,7 +1823,7 @@ index fd41b56..f9bfd30 100644
  	const uint8_t *rgb0 = rgbLines_[0].data();
  	const uint8_t *rgb1 = rgbLines_[1].data();
  
-@@ -1013,9 +1058,9 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+@@ -1013,9 +1059,9 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
  	firstRowSrc_ = src;
  	firstRow_ = window.y + yStart_;
  	/* Adjust dst for yStart_ */
@@ -1833,7 +1835,31 @@ index fd41b56..f9bfd30 100644
  
  	if (debayer_->inputConfig_.patternSize.height == 2)
  		process2(frame, src, dst, dstUV);
-@@ -1031,7 +1076,7 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+@@ -1028,10 +1074,31 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+ 	debayer_->workPendingCv_.notify_one();
+ }
+ 
++void DebayerCpuThread::scaleBand()
++{
++	DebayerCpu *const debayer = debayer_;
++	const unsigned int i = threadIndex_;
++	const unsigned int srcStride = debayer->scaleSrcStride_;
++	const unsigned int dstStride = debayer->scaleDstStride_;
++	const uint8_t *srcY = debayer->scaleSrcY_ + i * debayer->scaleBandSrcH_ * srcStride;
++	const uint8_t *srcUV = debayer->scaleSrcUV_ + i * (debayer->scaleBandSrcH_ / 2) * srcStride;
++	uint8_t *dstY = debayer->scaleDstY_ + i * debayer->scaleBandDstH_ * dstStride;
++	uint8_t *dstUV = debayer->scaleDstUV_ + i * (debayer->scaleBandDstH_ / 2) * dstStride;
++	int ret = libyuv::NV12Scale(srcY, srcStride, srcUV, srcStride, srcStride,
++				    debayer->scaleBandSrcH_, dstY, dstStride, dstUV, dstStride,
++				    debayer->scaleDstWidth_, debayer->scaleBandDstH_,
++				    libyuv::FilterMode::kFilterBilinear);
++	debayer->scaleRet_[i] = ret;
++	debayer->workPendingMutex_.lock();
++	debayer->workPending_ &= ~(1u << i);
++	debayer->workPendingMutex_.unlock();
++	debayer->workPendingCv_.notify_one();
++}
++
  void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst,
  				uint8_t *dstUV)
  {
@@ -1842,7 +1868,7 @@ index fd41b56..f9bfd30 100644
  	unsigned int inputStride = debayer_->inputConfig_.stride;
  	Rectangle &window = debayer_->window_;
  	unsigned int yEnd = yEnd_;
-@@ -1102,7 +1147,7 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+@@ -1102,7 +1169,7 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
  
  void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
  {
@@ -1851,7 +1877,7 @@ index fd41b56..f9bfd30 100644
  	unsigned int inputStride = debayer_->inputConfig_.stride;
  
  	/*
-@@ -1252,10 +1297,26 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+@@ -1252,10 +1319,26 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
  	params_ = params;
  }
  
@@ -1879,7 +1905,7 @@ index fd41b56..f9bfd30 100644
  {
  	FrameBuffer *output = outputs[0];
  
-@@ -1278,27 +1339,77 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+@@ -1278,27 +1361,77 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
  	if (!in.isValid() || !out.isValid()) {
  		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
  		metadata.status = FrameMetadata::FrameError;
@@ -1966,11 +1992,65 @@ index fd41b56..f9bfd30 100644
  
  	{
  		MutexLocker locker(workPendingMutex_);
-@@ -1307,6 +1418,22 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+@@ -1307,6 +1440,76 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
  		});
  	}
  
-+	if (needScale) {
++	bool scaledParallel = false;
++	if (needScale && threads_.size() > 1) {
++		const unsigned int srcH = srcRect.height;
++		const unsigned int dstH = outputSize_.height;
++		for (unsigned int n = threads_.size(); n >= 2; n--) {
++			if (dstH % n)
++				continue;
++			const unsigned int bandDstH = dstH / n;
++			if (bandDstH & 1)
++				continue;
++			const unsigned long long srcProd = static_cast<unsigned long long>(srcH) * bandDstH;
++			if (srcProd % dstH)
++				continue;
++			const unsigned int bandSrcH = static_cast<unsigned int>(srcProd / dstH);
++			if (bandSrcH & 1)
++				continue;
++			if (static_cast<unsigned long long>(bandSrcH) * dstH != srcProd)
++				continue;
++			scaleSrcY_ = bounceNv12_.data();
++			scaleSrcUV_ = bounceNv12_.data() + srcRect.width * srcRect.height;
++			scaleDstY_ = outDst;
++			scaleDstUV_ = outDstUV;
++			scaleSrcStride_ = srcRect.width;
++			scaleDstStride_ = outputConfig_.stride;
++			scaleDstWidth_ = outputSize_.width;
++			scaleBandSrcH_ = bandSrcH;
++			scaleBandDstH_ = bandDstH;
++			for (unsigned int i = 0; i < n; i++)
++				scaleRet_[i] = 0;
++			{
++				MutexLocker locker(workPendingMutex_);
++				workPending_ = (1u << n) - 1;
++			}
++			for (unsigned int i = 0; i < n; i++)
++				threads_[i]->invokeMethod(&DebayerCpuThread::scaleBand,
++							  ConnectionTypeQueued);
++			{
++				MutexLocker locker(workPendingMutex_);
++				workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
++					return workPending_ == 0;
++				});
++			}
++			for (unsigned int i = 0; i < n; i++) {
++				if (scaleRet_[i] != 0) {
++					LOG(Debayer, Error)
++						<< "CPU zoom parallel NV12Scale failed: " << scaleRet_[i];
++					metadata.status = FrameMetadata::FrameError;
++					break;
++				}
++			}
++			scaledParallel = true;
++			break;
++		}
++	}
++	if (needScale && !scaledParallel) {
 +		int srcW = static_cast<int>(srcRect.width);
 +		int srcH = static_cast<int>(srcRect.height);
 +		int scaleRet = libyuv::NV12Scale(bounceNv12_.data(), srcW,
@@ -1990,7 +2070,7 @@ index fd41b56..f9bfd30 100644
  		metadata.planes()[i].bytesused = out.planes()[i].size();
  
 diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
-index 1421d59..bb7946a 100644
+index 1421d59..276e97e 100644
 --- a/src/libcamera/software_isp/debayer_cpu.h
 +++ b/src/libcamera/software_isp/debayer_cpu.h
 @@ -45,6 +45,7 @@ public:
@@ -2001,7 +2081,7 @@ index 1421d59..bb7946a 100644
  	int start() override;
  	void stop() override;
  	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
-@@ -162,6 +163,13 @@ private:
+@@ -162,6 +163,24 @@ private:
  	debayerFn debayer2_;
  	debayerFn debayer3_;
  	Rectangle window_;
@@ -2012,6 +2092,17 @@ index 1421d59..bb7946a 100644
 +	unsigned int maxLineWidth_ = 0;
 +	unsigned int renderStride_ = 0;
 +	std::vector<uint8_t> bounceNv12_;
++	/* Parallel NV12 scaling state (used by DebayerCpuThread::scaleBand). */
++	const uint8_t *scaleSrcY_ = nullptr;
++	const uint8_t *scaleSrcUV_ = nullptr;
++	uint8_t *scaleDstY_ = nullptr;
++	uint8_t *scaleDstUV_ = nullptr;
++	unsigned int scaleSrcStride_ = 0;
++	unsigned int scaleDstStride_ = 0;
++	unsigned int scaleDstWidth_ = 0;
++	unsigned int scaleBandSrcH_ = 0;
++	unsigned int scaleBandDstH_ = 0;
++	int scaleRet_[8] = {};
  	std::unique_ptr<SwStatsCpu> stats_;
  	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
  

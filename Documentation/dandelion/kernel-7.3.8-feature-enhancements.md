@@ -120,7 +120,7 @@ seen came from the camera preview producer (~6 fps at full-resolution soft debay
 
 `userspace/hal/camera/build_libcamera.sh` originally compiled libcamera C++ with `-O1 -g0`.
 Clean full builds of `-O2` and `-O3` were produced in fresh `DAND_WORK` directories from the same
-`orient90` patch (`640a0952...`). An initial CPU-percentage-only comparison suggested `-O2`/`-O3`
+`orient90` patch (`640a0952...`, later extended by parallel NV12 scaling, see below). An initial CPU-percentage-only comparison suggested `-O2`/`-O3`
 changed CPU by only ~1% (that ratio was also distorted by double-counting `/proc/<pid>/stat` with
 `/proc/<pid>/task/*/stat`). A follow-up **interleaved exact-fps A/B** (`O1 → O2 → O3 → O3 → O2 → O1`,
 `threads: 8`, backlight 1, rear camera) measured actual frame rates over 8 s windows from
@@ -134,10 +134,10 @@ changed CPU by only ~1% (that ratio was also distorted by double-counting `/proc
 
 Result: `build_libcamera.sh` `COMMON` is updated to `-O3 -g0` and the corresponding clean `-O3`
 libraries are persisted on the phone:
-- `libcamera-base.so` (223,176 B): `a1ae12c12291a73676a1a22f35343f030226eac6d1e6d87704e46d0123cc0369`
-- `libcamera.so` (3,322,304 B): `f9977736317c040107d8b5809e0771ed65b26504e6190c3db15927825c839ce4`
-- `ipa_soft_simple.so` (492,456 B): `00d5af984898b6150ae9c1d8f12bf61705b94eaf3816f123df86eb0ab0e265e7`
-- `camera.libcamera.so` → `/vendor/lib64/hw/camera.redroid.so` (857,064 B): `f72c9f7e68d096426da5df66a592dc70441e1cb6c31ae07eee15f5e5b9e8a017`
+- `libcamera-base.so` (223,240 B): `d71b5b3d57f5683163b0ee456aa63b6be1eaafadc710541d23cb195b2f987ca0`
+- `libcamera.so` (3,325,824 B): `9bc613c07906c8f7ee345a4f3168cbb5f2e7503aa2938493301611aa235e79c2`
+- `ipa_soft_simple.so` (492,616 B): `8f4379aa48c7054c633945f1d219fa1075b6acc64cd56a90ef29ea2cd66a4c8bf`
+- `camera.libcamera.so` → `/vendor/lib64/hw/camera.redroid.so` (857,208 B): `6141834dbe82c8bf3f1854aff87b01cf5ab020e655616be435092e3f81d2fdbf`
 
 Post-deploy verification: graceful warm reboot into new `boot_id` retained all four library SHAs,
 `p33`=`e8f3653a...`, `p2`=`4d39e59f...`, live preview smoke passed (>15 fps), zero new tombstones,
@@ -186,3 +186,10 @@ and `cpu.uclamp.min` is absent from root and `uid_*` cgroups. Enabling the cpu c
 would require changing the init cgroup descriptor (`cgroups.json`) before Android starts, which is a
 boot-risk change; it was not made. Vendor task_profiles therefore remain cpuset-only (`CpuSetCpus`
 SetAttribute) plus TimerSlack/empty performance actions.
+
+
+### Parallel NV12 scaling in DebayerCpu (2027-01-02)
+
+Thread sampling during rear LiveView 1280×960 preview (threads=8, -O3) showed provider total CPU ~326% (not saturated) while `SWIspWorker` alone consumed ~50% and the eight `DebayerCpu` threads ~41–48% each. The serial work was `libyuv::NV12Scale(2104×1560 → 1280×960)` inside `DebayerCpu::process`. Added `DebayerCpuThread::scaleBand()`: when `needScale && threads_.size() > 1` and exact integer bands exist (`dstH % n == 0`, even band heights, `srcH*bandDstH % dstH == 0`, even source band height), NV12 scaling is split into bands and dispatched to the existing Debayer threads; otherwise the original single-threaded path is kept. For 1280×960 the code selects 6 bands of 160 output rows (260 source rows each, exact phase alignment).
+
+Interleaved A/B (O3 → PAR → PAR → O3, rear LiveView 1280×960): single-thread scaling 26.26 / 26.49 fps (avg **26.37**) → parallel scaling 29.84 / 29.84 fps (avg **29.84**, **+13.2%**, at the ~30 fps sensor ceiling). `SWIspWorker` CPU 50.1% → 17.4%; Debayer threads ~41–48% → ~54–64%. Clean build `DAND_WORK=/root/swarm_work/cam_clean_par_scale`, patch SHA `c7576c24...`, 24 files; deployed 4 libraries above; warm reboot retained all SHAs, `p33`=`e8f3653a...`, `p2`=`4d39e59f...`, post-reboot LiveView >28 fps / Open Camera >8 fps smoke passed, zero new tombstones, healthcheck 14/14.

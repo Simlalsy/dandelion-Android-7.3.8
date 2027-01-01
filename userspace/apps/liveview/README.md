@@ -69,3 +69,10 @@ AOSP_ROOT=/path/to/aosp13 AOSP_OUT=/path/to/aosp-out/aosp ./build_apk.sh
 | `APK_SIGN_KEY` / `APK_SIGN_CERT` | AOSP `platform.pk8` / `platform.x509.pem` | 本地测试签名材料；**仓库不包含任何 `.pk8`/`.pem`** |
 
 在 Redroid 官方 `eng`/`userdebug` 测试签名构建（系统 `platform` 证书为 AOSP 标准测试证书）下用默认测试密钥签名可直接 `pm install -r -g` 安装。若设备系统平台证书不同，指定匹配自己的 `APK_SIGN_KEY`/`APK_SIGN_CERT` 即可（本 App 不使用 signature 级别系统权限，普通签名也可安装运行）。
+
+
+## orient90 兼容更新（2027-01-02）
+
+- 配合 HAL `SENSOR_ORIENTATION` 修正（后摄 90、前摄 270）：`computeJpegOrientation()` 恢复标准公式 `(sensorOrientation + displayDegrees()) % 360`（去掉旧 0° HAL 下的 `+90` 补丁）。
+- `computeSizes()` 首次启动时按 `LENS_FACING_BACK` 选择后摄（libcamera Camera2 ID 顺序可能变化，旧代码固定 index 0 会误开前摄）；日志验证 `selected=1 lensFacing=1 sensorOrientation=90 wt=4 box=720x960`。
+- 前摄预览自拍镜像候选矩阵与 JPEG 方向仍待用户肉眼确认；在用户确认前，仓库不改变前摄镜像策略。

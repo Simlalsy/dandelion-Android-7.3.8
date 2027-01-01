@@ -107,6 +107,7 @@ public class MainActivity extends Activity {
     // --- 4.19 alignment: non-audio camera controls (all capability-gated) ---
     private String[] cameraIds = new String[]{"0"};
     private int cameraIdIndex = 0;
+    private boolean cameraIndexInitialized = false;
     private volatile String cameraId = "0";
     private volatile Rect activeArray = null;
     private volatile float maxDigitalZoom = 1.0f;
@@ -462,6 +463,19 @@ public class MainActivity extends Activity {
             CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
             String[] ids = cm.getCameraIdList();
             if (ids != null && ids.length > 0) cameraIds = ids;
+            if (!cameraIndexInitialized) {
+                // Default to the rear camera regardless of libcamera camera ID ordering.
+                int backIdx = 0;
+                for (int i = 0; i < cameraIds.length; i++) {
+                    try {
+                        CameraCharacteristics c = cm.getCameraCharacteristics(cameraIds[i]);
+                        Integer lf = c.get(CameraCharacteristics.LENS_FACING);
+                        if (lf != null && lf == CameraCharacteristics.LENS_FACING_BACK) { backIdx = i; break; }
+                    } catch (Exception ignored) {}
+                }
+                cameraIdIndex = backIdx;
+                cameraIndexInitialized = true;
+            }
             if (cameraIdIndex < 0 || cameraIdIndex >= cameraIds.length) cameraIdIndex = 0;
             cameraId = cameraIds[cameraIdIndex];
             Log.i(TAG, "CAMERA_IDS ids=" + Arrays.toString(cameraIds) + " count=" + cameraIds.length
@@ -1090,9 +1104,8 @@ public class MainActivity extends Activity {
         synchronized (transformLock) {
             transformInverse.mapPoints(pt);
         }
-        float fx = clamp01(pt[0] / viewW);
-        float fy = clamp01(pt[1] / viewH);
-        if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) fx = 1f - fx;
+        float fx = clamp01(pt[0] / previewSize.getWidth());
+        float fy = clamp01(pt[1] / previewSize.getHeight());
         int ax = active.left + Math.round(fx * active.width());
         int ay = active.top + Math.round(fy * active.height());
         int mw = Math.max(1, active.width() / 10);
@@ -1310,54 +1323,119 @@ public class MainActivity extends Activity {
     }
 
     private int computeJpegOrientation() {
-        // Back camera: clockwise rotation to upright = (sensorOrientation + displayDegrees) % 360
-        if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
-            return (sensorOrientation - displayDegrees() + 360) % 360;
-        }
+        // HAL SENSOR_ORIENTATION now reports CDD-correct values (back 90, front 270);
+        // portrait-locked displayDegrees()==0, so EXIF orientation equals sensorOrientation.
         return (sensorOrientation + displayDegrees()) % 360;
+    }
+
+    private int cameraWindowTransform() {
+        // Mirrors AOSP CameraUtils::getRotationTransform(staticInfo, MIRROR_MODE_AUTO, ...).
+        // CameraDeviceClient applies this as native_window_set_buffers_transform on every preview
+        // stream; SurfaceTexture sees mCurrentTransform without INVERSE_DISPLAY (0x08, stripped
+        // in BufferQueueProducer). LayerDrawable then applies it inside layer->getTransform().
+        final int FLIP_H = 1, FLIP_V = 2, ROT_90 = 4, ROT_180 = 3, ROT_270 = 7;
+        int mirror = (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) ? FLIP_H : 0;
+        int orientation = sensorOrientation;
+        if (mirror == 0) {
+            switch (orientation) {
+                case 90: return ROT_90;
+                case 180: return ROT_180;
+                case 270: return ROT_270;
+                default: return 0;
+            }
+        } else {
+            switch (orientation) {
+                case 90: return mirror ^ ROT_270;
+                case 180: return mirror ^ ROT_180;
+                case 270: return mirror ^ ROT_90;
+                default: return mirror;
+            }
+        }
     }
 
     private void configureTransform(int viewWidth, int viewHeight) {
         if (textureView == null || viewWidth <= 0 || viewHeight <= 0) return;
         float bw = previewSize.getWidth(), bh = previewSize.getHeight();
-        int dispDeg = displayDegrees();
-        float rotDeg;
-        if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
-            rotDeg = (dispDeg - sensorOrientation + 360) % 360;
-        } else {
-            rotDeg = (sensorOrientation - dispDeg + 360) % 360;
-        }
-        double rad = Math.toRadians(rotDeg);
-        double cos = Math.cos(rad), sin = Math.sin(rad);
-        float cx = bw / 2f, cy = bh / 2f;
-        float[] dxs = {-cx, bw - cx, bw - cx, -cx};
-        float[] dys = {-cy, -cy, bh - cy, bh - cy};
-        float[] rx = new float[4], ry = new float[4];
-        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        if (bw <= 0 || bh <= 0) return;
+
+        int wt = cameraWindowTransform();
+
+        // 1. Compute where LayerDrawable's inner pipeline (before layer->getTransform()) places
+        //    the four corners of the raw buffer TL, TR, BR, BL in View-local canvas space.
+        //    Source truth: frameworks/base/libs/hwui/pipeline/skia/LayerDrawable.cpp DrawLayer().
+        boolean innerRot90 = (wt & 4) != 0;
+        float wd = innerRot90 ? viewHeight : viewWidth;
+        float hd = innerRot90 ? viewWidth : viewHeight;
+        float[] rawX = {0f, bw, bw, 0f};
+        float[] rawY = {0f, 0f, bh, bh};
+        float[] src = new float[8];
         for (int i = 0; i < 4; i++) {
-            // Clockwise on screen (y down): (x cos - y sin, x sin + y cos)
-            rx[i] = (float) (dxs[i] * cos - dys[i] * sin);
-            ry[i] = (float) (dxs[i] * sin + dys[i] * cos);
-            minX = Math.min(minX, rx[i]); maxX = Math.max(maxX, rx[i]);
-            minY = Math.min(minY, ry[i]); maxY = Math.max(maxY, ry[i]);
+            float x = rawX[i] * (wd / bw);
+            float y = rawY[i] * (hd / bh);
+            if ((wt & 1) != 0) x = wd - x;           // windowTransform FLIP_H
+            if ((wt & 2) != 0) y = hd - y;           // windowTransform FLIP_V
+            if (innerRot90) {                         // windowTransform ROT_90
+                float nx = hd - y;
+                float ny = x;
+                x = nx;
+                y = ny;
+            }
+            src[i * 2] = x;
+            src[i * 2 + 1] = y;
         }
-        float scale = Math.min(viewWidth / (maxX - minX), viewHeight / (maxY - minY));
-        float midX = (minX + maxX) / 2f, midY = (minY + maxY) / 2f;
-        float[] src = {0, 0, viewWidth, 0, viewWidth, viewHeight, 0, viewHeight};
+
+        // 2. Desired placement on screen: raw buffer rotated CW by rotCw into an aspect-preserving
+        //    centered box. LiveView is portrait-locked (dispDeg=0); user verified raw buffer of both
+        //    cameras needs +90 deg clockwise on portrait screen.
+        int dispDeg = displayDegrees();
+        int rotCw = ((90 - dispDeg) % 360 + 360) % 360;
+        float dispW = (rotCw == 90 || rotCw == 270) ? bh : bw;
+        float dispH = (rotCw == 90 || rotCw == 270) ? bw : bh;
+        float scale = Math.min(viewWidth / dispW, viewHeight / dispH);
+        float boxW = dispW * scale, boxH = dispH * scale;
+        float left = (viewWidth - boxW) / 2f, top = (viewHeight - boxH) / 2f;
+        float right = left + boxW, bottom = top + boxH;
+
+        float[][] unit = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
         float[] dst = new float[8];
         for (int i = 0; i < 4; i++) {
-            dst[i * 2] = viewWidth / 2f + (rx[i] - midX) * scale;
-            dst[i * 2 + 1] = viewHeight / 2f + (ry[i] - midY) * scale;
+            float ux = unit[i][0], uy = unit[i][1];
+            float rx, ry;
+            switch (rotCw) {
+                case 90:  rx = 1f - uy; ry = ux; break;
+                case 180: rx = 1f - ux; ry = 1f - uy; break;
+                case 270: rx = uy; ry = 1f - ux; break;
+                default:  rx = ux; ry = uy; break;
+            }
+            dst[i * 2] = left + rx * (right - left);
+            dst[i * 2 + 1] = top + ry * (bottom - top);
         }
+        if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+            // Front preview verified steps:
+            // 1) +180 deg from pre-fix upright attempt -> (W - x, H - y);
+            // 2) horizontal mirror on screen to restore selfie mirror motion -> net (x, H - y).
+            // Apply net (x, H - y) to pre-fix dst in one explicit transform (pure vertical flip of pre-fix dst).
+            for (int i = 0; i < 4; i++) {
+                dst[i * 2 + 1] = viewHeight - dst[i * 2 + 1];
+            }
+        }
+
         Matrix m = new Matrix();
         m.setPolyToPoly(src, 0, dst, 0, 4);
         textureView.setTransform(m);
+
+        // Map screen taps back to raw buffer pixel coordinates (0..bw, 0..bh) via a direct
+        // buffer-corner -> dst homography, so onPreviewTap works for any windowTransform.
+        Matrix bufToView = new Matrix();
+        bufToView.setPolyToPoly(new float[]{0f, 0f, bw, 0f, bw, bh, 0f, bh}, 0, dst, 0, 4);
         Matrix inv = new Matrix();
-        if (m.invert(inv)) {
+        if (bufToView.invert(inv)) {
             synchronized (transformLock) { transformInverse.set(inv); }
         }
-        Log.i(TAG, String.format(Locale.US, "PREVIEW_TRANSFORM view=%dx%d buf=%.0fx%.0f rotDeg=%.1f scale=%.3f dst=[%.1f,%.1f..%.1f,%.1f]",
-                viewWidth, viewHeight, bw, bh, rotDeg, scale, dst[0], dst[1], dst[4], dst[5]));
+        Log.i(TAG, String.format(Locale.US,
+                "PREVIEW_TRANSFORM view=%dx%d buf=%.0fx%.0f wt=%d rotCw=%d scale=%.4f box=%.1fx%.1f dst=[%.1f,%.1f..%.1f,%.1f]",
+                viewWidth, viewHeight, bw, bh, wt, rotCw, scale, boxW, boxH,
+                dst[0], dst[1], dst[4], dst[5]));
     }
 
     private void toggleResolutionFromUi() {

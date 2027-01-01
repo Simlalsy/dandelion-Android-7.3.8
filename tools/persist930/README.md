@@ -136,3 +136,5 @@ SD 卡 `fstab.redroid` 回滚清理测试：
 
 - `test_rollback_logic.py` 中的 `SdFstabRollbackTest`（模拟传输层，验证 eMMC 地址保护、用户修改/符号链接零写脚本保护、TOCTOU 复核、fail-closed 与在 `pd.rollback()` 前执行顺序）；
 - `python3 test_sd_fstab_rollback_sandbox.py`（Linux/WSL 真 `/bin/sh` 沙箱对临时 `$R` 目录实际执行生成的 shell，覆盖 7 种真实文件场景；无 `sh` 的系统自动跳过）。
+
+- **真实 Power HAL 层**：`power_layer.py`（`precheck_power_layer` / `rollback_power_layer`）在全局零写入预检中校验 `vendor/etc/init/power-default.rc` 与 `vendor/bin/zz930-power-service` 的精确 SHA，并在基础回滚前恢复原 rc（`12326790...`）并删除新增二进制。

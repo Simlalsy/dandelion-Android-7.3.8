@@ -23,6 +23,8 @@ Run on the PC with working adb. Order:
   7c) cpuset/cgroup vendor JSON overlay layer: prechecked in the global zero-write preflight
   7d) perf-tuning runtime drop-ins: prechecked in the global zero-write preflight and exact-SHA removed before base rollback
   7e) Wi-Fi PNO overlay layer: prechecked in the global zero-write preflight and exact-SHA removed before base rollback
+  7f) real Power HAL layer: prechecked in the global zero-write preflight; restores stock power-default.rc
+      (SHA 12326790...) and removes vendor/bin/zz930-power-service before base rollback
   7b) thermal HAL layer: prechecked in the global zero-write preflight and restored before base
       rollback (restores stock thermal mock .rc SHA cec6b703... and removes vendor/bin/zz930-thermal-service).
   8) base persist layer: persist_device.rollback() FIRST runs its own READ-ONLY preflight on p41
@@ -53,6 +55,7 @@ import thermal_layer as th  # noqa: E402
 import cpuset_cgroup_layer as ccl  # noqa: E402
 import perf_tuning_layer as pfl  # noqa: E402
 import wifi_pno_layer as wpl  # noqa: E402
+import power_layer as pwl  # noqa: E402
 
 
 def main():
@@ -90,7 +93,8 @@ def main():
     cp_pre = ccl.precheck_cpuset_cgroup_layer(pd, t)
     pf_pre = pfl.precheck_perf_tuning_layer(pd, t)
     wp_pre = wpl.precheck_wifi_pno_layer(pd, t)
-    print(f"[rollback_all] preflight (zero-write) OK: hostapd_to_remove={len(hap_pre)}, feature_xml_to_remove={len(fx_pre)}, thermal_to_restore={th_pre['restore_rc']}, cpuset_cgroup_to_remove={len(cp_pre['to_remove'])}, perf_tuning_to_remove={len(pf_pre['to_remove'])}, wifi_pno_to_remove={len(wp_pre['to_remove'])}", flush=True)
+    pw_pre = pwl.precheck_power_layer(pd, t)
+    print(f"[rollback_all] preflight (zero-write) OK: hostapd_to_remove={len(hap_pre)}, feature_xml_to_remove={len(fx_pre)}, thermal_to_restore={th_pre['restore_rc']}, cpuset_cgroup_to_remove={len(cp_pre['to_remove'])}, perf_tuning_to_remove={len(pf_pre['to_remove'])}, wifi_pno_to_remove={len(wp_pre['to_remove'])}, power_to_restore={pw_pre['restore_rc']}", flush=True)
 
     if args.skip_camera:
         print("[rollback_all] camera layer: skipped by --skip-camera (WARNING: leftover camera files in vendor/etc/init or vendor/lib/modules-930 will fail base rollback checks)", flush=True)
@@ -132,6 +136,9 @@ def main():
 
     wp_status = wpl.rollback_wifi_pno_layer(pd, t)
     print(f"[rollback_all] wifi-pno overlay layer cleanup status: {wp_status}", flush=True)
+
+    pw_status = pwl.rollback_power_layer(pd, t)
+    print(f"[rollback_all] Power HAL layer cleanup status: {pw_status}", flush=True)
 
     pd.rollback()
     print("ROLLBACK_ALL_COMPLETE: p41 restored to pre-#930 snapshot and boot restored to #219 (11f5f65d...)", flush=True)

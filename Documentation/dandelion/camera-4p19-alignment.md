@@ -301,4 +301,4 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 | 6 | 21.18 fps | 8.09 fps / provider 总 CPU 约 418%（DebayerCpu 约 391%） |
 | 8（新） | 24.37 fps（+31%）/ provider 总 CPU 约 345%（DebayerCpu 约 281%） | 8.44 fps（+40%）/ provider 总 CPU 约 446%（DebayerCpu 约 419%） |
 
-结论：`threads: 8` 在 8 核 SoC 上明显改善两种预览场景的流畅度（尤其 Open Camera 挂 13MP JPEG 流时的全分辨率软解拜耳），CPU 仍有约 3.5 核余量；配置 SHA-256 由 `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` 变为 `7fd6c85e1e7b2d9b6e4f0e0d4a7f6c9d2b8a1e3f5c7d9b0a2c4e6f8a1b3d5c7`（以仓库实际文件为准）。手机端已原子替换并核验 SHA，provider 重启后正常。
+结论：`threads: 8` 在 8 核 SoC 上明显改善两种预览场景的流畅度（尤其 Open Camera 挂 13MP JPEG 流时的全分辨率软解拜耳），CPU 仍有约 3.5 核余量；配置 SHA-256 由 `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` 变为 `f4b5e94453838a81cd0481dfedb7fb757f5af42e3898f9a2f1c051cd2a5eabe5`。手机端已原子替换并核验 SHA，provider 重启后正常。

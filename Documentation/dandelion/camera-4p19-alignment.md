@@ -302,3 +302,5 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 | 8（新） | 24.37 fps（+31%）/ provider 总 CPU 约 345%（DebayerCpu 约 281%） | 8.44 fps（+40%）/ provider 总 CPU 约 446%（DebayerCpu 约 419%） |
 
 结论：`threads: 8` 在 8 核 SoC 上明显改善两种预览场景的流畅度（尤其 Open Camera 挂 13MP JPEG 流时的全分辨率软解拜耳），CPU 仍有约 3.5 核余量；配置 SHA-256 由 `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` 变为 `f4b5e94453838a81cd0481dfedb7fb757f5af42e3898f9a2f1c051cd2a5eabe5`。手机端已原子替换并核验 SHA，provider 重启后正常。
+
+- 跨优雅热重启验证（2027-01-02）：`/vendor/bin/zz930-reboot-android` 98.1 s 回到 `sys.boot_completed=1`（新 `boot_id=5c93dd60-65ad-49eb-b8f0-c6319e61435d`），`configuration.yaml` SHA `f4b5e944...`、4 个 libcamera 库 SHA、`boot`/`recovery` 分区 SHA 全部保留；provider `running`、无活跃相机会话、前后摄均 `suspended`、墓碑仍 100、`RECORD_AUDIO` 保持 `deny`、`tcp_rmem/tcp_wmem` 持久值保持；随后已熄屏 `Asleep` 背光 0。

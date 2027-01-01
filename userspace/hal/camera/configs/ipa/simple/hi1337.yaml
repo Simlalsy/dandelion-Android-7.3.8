@@ -68,4 +68,11 @@ algorithms:
       #   tolerance 0.08, speed 0.8, maxStep 2.0, rampFrames 0, settleFrames 6,
       #   highlightFraction 0.03, digitalGainMax 4.0, initialExposureTime 0.02,
       #   colorHighlightFraction 0.0 (colour guard off).
+  - Af:
+      # Center 50% ROI contrast-detect AF driving the CN3927AF VCM lens.
+      # Full lens stroke 0..14.2857 D (DAC 0..1023); start + 5 coarse + 6 compass probes.
+      scanMaxDac: 1023
+      maxSteps: 12
+      minScore: 30.0
+      continuousDropRatio: 0.62
 ...

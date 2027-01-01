@@ -36,7 +36,7 @@
 1. **子设备节点权限**：内核新增第 4 个 V4L2 子设备节点 `/dev/v4l-subdev3` 默认权限为 `root:root 0600`，而 `dandelion-camera.rc` 只赋到 `v4l-subdev2`，导致 `cameraserver` 用户下的 libcamera `CameraLens` 打不开 VCM，表现为 **整台相机 `Number of camera devices: 0`**。已通过 `.rc` 与 `zz930hal-prep.sh`（`0:1047 0660`）持久解决，重启后自动生效。
 2. **`ControlList::set` 只写预分配槽位（`src/libcamera/controls.cpp`）**：`ControlList::set(unsigned int id, const ControlValue &value)` 内部为 `ControlValue *val = find(id); if (!val) return; *val = value;`——如果 `LensPosition` 不在相机 `controlInfo_` 表中，`controls.set(controls::LensPosition, ...)` **被静默丢弃**，现象是 App 收到了 `LENS_FOCUS_DISTANCE` 且日志打印 `FOCUS_APPLIED`，但芯片 DAC 一直为 0。
    - 修复：`simple.cpp` 在 `sensor_->focusLens()` 存在时向 `Camera` 控制表注册 `controls::LensPosition`（`0..14.2857` D，默认 `0`）；请求处理中按 `diop / 14.2857 * 1023` 计算 DAC，并用 `lastFocusDac_` 去重只在 DAC 变化时下发（避免驱动 20 ms 建立延时拖慢 30 fps 预览）；在 `stopDevice()` 自动归位 `DAC 0`（线圈断电省电）。
-3. **Android Camera2 API 规范事实**：查阅 AOSP 33 SDK `android.jar` 确认 **`CONTROL_AF_MODE_MANUAL` 常量并不存在**（标准 `AF_MODE` 只有 `OFF=0, AUTO=1, MACRO=2, CONTINUOUS_VIDEO=3, CONTINUOUS_PICTURE=4, EDOF=5`）。因此手动对焦标准用法是 **`CONTROL_AF_MODE = OFF` + `LENS_FOCUS_DISTANCE`**，HAL 的 `afAvailableModes` 诚实保持 `[OFF]`，不虚报不支持的 `AUTO` 或 `EDOF`。
+3. **Android Camera2 API 规范事实**：查阅 AOSP 33 SDK `android.jar` 确认 **`CONTROL_AF_MODE_MANUAL` 常量并不存在**（标准 `AF_MODE` 只有 `OFF=0, AUTO=1, MACRO=2, CONTINUOUS_VIDEO=3, CONTINUOUS_PICTURE=4, EDOF=5`）。因此手动对焦标准用法是 **`CONTROL_AF_MODE = OFF` + `LENS_FOCUS_DISTANCE`**，且绝不虚报 `MANUAL`/`EDOF`（注：当时初版仅提供手动对焦故 `afAvailableModes` 为 `[OFF]`；接入第 11 节的 IPA `Af` 算法后，带 VCM 后摄的 `afAvailableModes` 已更新为 `[OFF, AUTO, CONTINUOUS_PICTURE, CONTINUOUS_VIDEO]`，定焦前摄仍保持 `[OFF]`）。
 
 ### 3.3 真机实测数据
 
@@ -120,7 +120,9 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 
 说明：AWB 相关色温档位与 AWB CCM/LSC 由于原厂 tuple 到色温的映射未完全确认，保守未写入自定义 `locus`/`Ccm`，沿用 libcamera 自动白平衡；CPU 软 ISP 模式下 `Ccm` 和 AWB 增益通过 `debayer_cpu` 的 `combinedMatrix` 生效，`blackLevel` 生效，而 `dpc*`/`stillSharpen*` 仅被 GPU/EGL 后端消费（GPU 模式在 Redroid 容器中预览仅约 5–6 fps 且右侧有条带，因此默认固定 `mode: cpu`）。
 
-## 7. 已验证部署产物指纹（真机持久在跑）
+## 7. 已验证部署产物指纹（2026-12-31 早期基线历史快照）
+
+> **说明**：本表保留早期单后摄基线的历史指纹记录；**当前手机上实际持久运行的自动对焦 CDAF 版本 4 库与 YAML 精确 SHA-256 见第 11 节和[自动对焦专项报告](autofocus-cdaf-alignment.md)**。
 
 以下哈希均取自**完成一次 `zz930-reboot-android` 正常重启回 Android 之后**的真机实测：
 
@@ -175,7 +177,7 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 | 项目 | 状态 | 原因与说明 |
 | --- | --- | --- |
 | 前置摄像头 `GC5035`（5MP） | 已移植（后续更新） | 本报告初稿撰写时仅含单后摄；后续版本已接入 GC5035 前摄（2-lane `data-lanes=<1 3>`、MCLK 26 MHz、`camsv2` 出流 30 fps、跨重启自动加载），详见 [前置相机 GC5035 对齐专项报告](front-camera-gc5035-alignment.md)（前摄镜像/成片方向待肉眼复核） |
-| 自动对焦 AF 算法（PDAF/对比度 AF） | 未实现（仅手动对焦已通） | `ipa_simple` 无 PDAF 统计输入；当前提供完整的 `AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` 手动对焦，`minFocusDistance=14.2857 D`、`calibration=APPROXIMATE` |
+| 自动对焦 AF 算法 | 对比度 CDAF 已实现并跨重启验证（中心 50% ROI，见第 11 节）；PDAF 未实现 | `ipa_simple` 无 PDAF 统计输入；现支持 `AF_MODE_AUTO` + `AF_TRIGGER_START`/`CANCEL` 与连续对焦及完整手动对焦；对焦区域选择 `maxRegions` 仍为 0 |
 | 数码变焦 `SCALER_MAX_ZOOM` 与点按测光区域 | 数码变焦已支持（上限 `4.0`），点按测光区域受限 | 补丁第 17 项在 CPU 软 ISP 下实现 `ScalerCrop` 空间缩放（复用 `libyuv` 双线性），`SCALER_MAX_ZOOM=4.0` 且切回 1.0× 完整恢复（见 10.5 节）；`maxRegions=[0,0,0]`，点按测光请求仍会被 HAL 拒绝，`LiveView` 捕获后打印 `FEATURE_UNSUPPORTED` 并安全回退，不崩溃 |
 | 13MP 预览流畅度 | 6–7 fps（CPU 软 ISP） | 硬件出流为满 30 fps，瓶颈在纯 CPU 对 `4200×3120` RAW10 解拜耳与 `PostProcessorYuv` 转换；默认 1280×960 预览满 30 fps |
 | 陀螺仪/加速度计辅助 EIS/OIS 或传感器驱动 | 未接入 | 4.19 传感器挂在 SCP 协处理器私有总线 + Nanohub，7.3.8 内核未移植 SCP IPI/Nanohub 栈 |
@@ -269,3 +271,10 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
   - 切回 1.0×：视野与初始 1.0× 全帧相关系数 **`0.9959`（重启前）/ `0.9983`（重启后）**，帧率回到与初始 1.0× 一致的 `18–19 fps`（对称恢复铁证，初始/1.0× 全景 1.625× 降采样 CPU 开销约 `18–19 fps`）；
   - 变焦 JPEG 仍保持 `1280×960`、`EXIF tag=1 fnum=2.2 focal=3.43`；VCM 对焦 DAC `511/870` 精确且关流归 `0`；13MP JPEG `4.29 MB` 正常；前摄全程 `suspended`；`E libcamera=0`；最新墓碑停在历史旧墓碑未新增；重启后 4 库 SHA、`boot`（`425950a2...`）与 `recovery`（`4d39e59f...`）全部核验一致；收尾恢复手机候选 v2 APK 并熄屏充电。
 - 已知限制：`maxRegions` 仍为 `{0,0,0}`（点按测光/对焦区域未开放，`LiveView` 安全回退）；1.0× 全画幅预览约 18–19 fps（1.5×/2.0× 因裁剪后像素少跑满 30 fps）；空间缩放仅在输出为 NV12 时启用。
+
+## 11. 主摄对比度自动对焦（CDAF）实现与跨重启验证（2027-01-01）
+
+- 基于上游 `simple` 标准 `AfMode`/`AfTrigger`/`AfState`/`LensPosition` 控制接口新增 IPA `Af` 模块（`src/ipa/simple/algorithms/af.{h,cpp}`），在 `SwStatsCpu` 中统计中心 50% ROI 绿像素横向差分平方和作为对比度指标，使用确定性的 **12 统计帧预算**（起点基线 + 5 个近邻优先粗点 `102/307/512/716/921` + 3 轮冻结中心罗盘细化 `±48/±24/±12`）驱动 CN3927AF VCM。
+- 后摄 `CONTROL_AF_AVAILABLE_MODES` 更新为 `[OFF, AUTO, CONTINUOUS_PICTURE, CONTINUOUS_VIDEO]`，手动对焦保持完全兼容；定焦前摄保持 `[OFF]`。DAC 由 `metadataReady` 单点去重施加，关流自动归 `0`。
+- 已在全新 `DAND_WORK` 干净全量构建并持久安装到手机：补丁 **81,615 B / 24 文件**，SHA-256 `a5b481ede2708fa97e8ce91dff18df0335b093157cc4f21dac8151b6be04ee46`；4 库与 `hi1337.yaml` 在优雅热重启（98.7 s 回 Android）前后 12 项对焦断言全部通过（含从 `DAC 859` 与 `DAC 0` 两端失焦起点分别触发 `AUTO` 均到达 `FOCUSED_LOCKED(4)`、独立 Y 锐度由 ~176 提升至 ~342–385、取消 `3→0`、连续 `1→2`、`0D` 复位 `DAC=0`），0 新墓碑，`healthcheck_930.py` 14/14 全 PASS。
+- 详细架构、枚举映射表、精确 SHA 与测试原始数据见 [自动对焦（CDAF）对齐专项报告](autofocus-cdaf-alignment.md)。

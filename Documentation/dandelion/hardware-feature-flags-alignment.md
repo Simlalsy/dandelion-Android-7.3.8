@@ -51,6 +51,8 @@ AOSP 13 `frameworks/base/core/java/com/android/server/SystemConfig.java` 原生�
 
 本机后摄虽有 CN3927AF VCM 马达，但 libcamera 当前 `simple` 管线只上报 `LENS_INFO_AVAILABLE_AF_MODES = {OFF}`（手动对焦通过 `CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` 实现），并无自动对焦状态机。AOSP 现成的 `android.hardware.camera.flash-autofocus.xml` 会同时声明 `autofocus` 与 `flash`，直接套用会虚标自动对焦能力。故本包只声明 `android.hardware.camera.flash` 与 `android.hardware.camera.front`，`camera.autofocus` 保持 `false`，留待自动对焦算法真正可用后再加。
 
+> **2027-01-01 更新**：主摄对比度自动对焦算法（IPA `Af` 模块）现已实现并通过跨热重启真机验证（后摄 `CONTROL_AF_AVAILABLE_MODES` 已为 `[0, 1, 4, 3]`，详见[自动对焦专项报告](autofocus-cdaf-alignment.md)）。对应 libcamera 代码与 `hi1337.yaml` 已先行提交；`camera.autofocus` feature XML **仍未声明**（保持 `false`），因为 `tools/healthcheck_930.py` 与特性 XML 回滚测试当前将该特性期望写为 `False`，特性声明开关与测试预期更新将作为一个独立变更完整验证后落地。
+
 ## 3. 交付文件与精确哈希
 
 | 手机持久路径 | 大小（字节） | 权限 | SHA-256 |

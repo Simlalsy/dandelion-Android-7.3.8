@@ -111,7 +111,7 @@ parallel_compile() {  # pairs: src|obj|flagsetname
     IFS='|' read -r src obj set <<< "$pair"
     case $set in
       base) flags=("${COMMON[@]}" "${BASEFLAGS[@]}");;
-      core) flags=("${COMMON[@]}" "${BASEFLAGS[@]}" -DHAVE_DEBAYER_EGL=1);;
+      core) flags=("${COMMON[@]}" "${BASEFLAGS[@]}" -DHAVE_DEBAYER_EGL=1 -isystem "$W/third_party/libyuv-src/include");;
       ipa)  flags=("${COMMON[@]}" "${BASEFLAGS[@]}" -I"$SRC/src/ipa/simple");;
       hal)  flags=("${COMMON[@]}" "${BASEFLAGS[@]}" -I"$SRC/src/android" "${HALINCS[@]}");;
       *) echo "bad set $set"; return 1;;
@@ -220,7 +220,7 @@ IPA_SRCS=(
   src/ipa/libipa/fc_queue.cpp src/ipa/libipa/fixedpoint.cpp src/ipa/libipa/histogram.cpp src/ipa/libipa/interpolator.cpp
   src/ipa/libipa/lsc_polynomial.cpp src/ipa/libipa/lux.cpp src/ipa/libipa/module.cpp src/ipa/libipa/pwl.cpp
   src/ipa/libipa/quantized.cpp src/ipa/libipa/v4l2_params.cpp
-  src/ipa/simple/algorithms/adjust.cpp src/ipa/simple/algorithms/agc.cpp src/ipa/simple/algorithms/awb.cpp
+  src/ipa/simple/algorithms/adjust.cpp src/ipa/simple/algorithms/af.cpp src/ipa/simple/algorithms/agc.cpp src/ipa/simple/algorithms/awb.cpp
   src/ipa/simple/algorithms/blc.cpp src/ipa/simple/algorithms/ccm.cpp src/ipa/simple/algorithms/flare.cpp
   src/ipa/simple/algorithms/lsc.cpp src/ipa/simple/ipa_context.cpp src/ipa/simple/soft_simple.cpp
 )

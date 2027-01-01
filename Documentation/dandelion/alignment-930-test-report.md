@@ -14,7 +14,7 @@
 - **持久清单与历史快照**：发布分支 `tools/persist930/persist_device.py` 的清单已去掉 4 个旧 IR 实验文件（`zz930-ir.rc`、`zz930-ir-service`、`zz930-ir.xml`、`android.hardware.consumerir.xml`），发布分支清单为 51 个持久文件。报告保留的 48/48（12:19）、55/55（13:57、15:38）持久文件哈希实测是原测试现场快照的历史记录（55 个中包含上述 4 个文件）；§7.2 已按发布分支清单列出，§8.3、§9.4、§10.4D 中当时“在线/存在”的 IR 记录均明确标注为已移除的实验性历史，不代表发布分支现状。旧机器升级前的清理步骤见总览。
 - **指纹（Goodix）结论补充——本机物理不存在，正式关闭**：SPI0 真机按 4.19 原厂 `gf_spi_tee.c` 协议复位并读芯片 ID 时 MISO 全部为 `0xFF`，无从机应答；4.19 DT 的 `goodix-fp` 是多 SKU 共用模板节点。用户亦明确确认本机没有指纹。因此指纹不属于待恢复项，发布分支不启用指纹 HAL/驱动，也不移植私有 TEE 指纹栈。
 - **GNSS 状态边界**：框架层 `IGnss/default` AIDL HAL、原生 `LocationManager` 绑定与 `GnssStatus` 星况上报已持久打通；最佳会话 6 颗卫星同时 `state=0x40` 锁定、11 颗跟踪、`used=3` 回调，系统 KPI 772 条 CN0 报告。但室内 C/N0 20–28 dB-Hz 下未解出坐标（`last location=null`，坚持零假定位注入），不能宣称已实现可用的定位坐标 fix。PC 工具 `userspace/gnss/gnss_live_agps_feed.py` 预载 BKG 公开星历并做强星聚焦，坐标不打印不落盘；C++ 本地解算数学库 `zz930_gnss_local.hpp` 当时曾离线整理（后因离线真值测试未通过、为保持 `main` 只含已验证代码而未收录进发布仓库），**手机端独立接入尚未完成验证，不是已上线的独立定位**。§5.4、§8.4 是较早阶段的记录，最终状态以 §9.2、§10.3、§10.4 为准。
-- **其他未变项**：Android Audio HAL / AudioService 仍未持久启用（仅做过已 100% 恢复原状的内核 ALSA 最小验证）；SCP 协处理器传感器栈、MicroSD 挂载实测、相机画质精调等限制仍按 §6 如实保留。GPU DDK ABI、`boot` `p33` / `recovery` `p2` 哈希与红线声明不因本次文档整理而改变；本报告是测试证据，不是一键刷机教程，安全须知以仓库根 README 与本总览为准。
+- **其他未变项**：Android Audio HAL / AudioService 仍未持久启用（仅做过已 100% 恢复原状的内核 ALSA 最小验证）；SCP 协处理器传感器栈等限制仍按 §6 如实保留（MicroSD 挂载与 exFAT 后续已补齐并真机验证，见下文标注与 [MicroSD/exFAT 专项报告](microsd-exfat-alignment.md)）。GPU DDK ABI、`boot` `p33` / `recovery` `p2` 哈希与红线声明不因本次文档整理而改变；本报告是测试证据，不是一键刷机教程，安全须知以仓库根 README 与本总览为准。
 - **证据补录（不改动报告正文）**：正文 §5.1、§8.3 保留了 50ms→51ms、45ms→45ms 的振动回调实测；本地归档原始结果 `vib_v3_final_result.txt`（2026-12-31）另有 500ms 请求实测 `VIBHAL startPulse dur=500 mag=55704 ok=1` → `VIBHAL timerComplete elapsed=503ms cb=1`（3ms 误差），随后稳压器恢复 `disabled`；`dur=120` 请求为 `elapsed=120ms`。该记录与正文 §5.1 的三重防长震机制一致，特此补录供核对。
 
 ---
@@ -208,9 +208,9 @@
 3. **汇顶（Goodix）指纹——本机物理未贴装指纹芯片，正式关闭**（用户已明确确认本机没有指纹；SPI0 真机波形级实测见 §10.1、§10.4A）：
    - 4.19 DT 中 `goodix-fp` 在 `spi0`（GPIO172 reset），是红米 9A 多 SKU 共用模板配置（国行低配版无指纹开孔与模组）。
    - 14:41 真机临时开启 `spi@1100a000` 后，标准上游 `spi-mt65xx` 正常绑定并生成 `/dev/spidev0.0`，按原厂 `gf_spi_tee.c` 精确复位（GPIO172 低 5ms→高 80ms）和两段式读芯片 ID 协议（`0x0142` 期望 `0x12A4`/`0x12A1`，另测 `0x0000`/`0x4220`）发送 SPI 数据全部成功，**MISO 回读 100% 为 `0xFF`（无任何从机应答）**，从硬件层证实**指纹芯片物理上不存在于本机主板**，而非软件缺驱动问题。测试后内核与引脚已 100% 恢复。
-4. **MicroSD 卡——控制器就绪，未插卡实测**：
-   - `mmc@11240000` 已 `okay`，`MMC_MTK` 内建驱动加载，卡检测 GPIO1、`vmmc`（`vmch` 2.9–3.3V）、`vqmmc`（`vmc`）稳压器配置齐全。
-   - 当前卡槽无 SD 卡插入（`/sys/kernel/debug/mmc1/ios` 电源模式为 `off`、卡稳压器 `disabled` 属正常空槽待机状态），因此未做插卡挂载与读写实测。
+4. **MicroSD 卡——早期空槽快照已被后续真机插卡验证取代（最新结论：已支持并自动挂载 exFAT）**：
+   - 早期历史快照（当时未插卡）：`mmc@11240000` 已 `okay`，卡检测 GPIO1、`vmch`/`vmc` 稳压器配置齐全，空槽下电源 `off`/`disabled`。
+   - **后续插卡复核实测（取代上述空槽判断）**：卡槽实际插有一张 58.6 GiB SDXC 卡，内核以 UHS-I SDR104 / 4-bit / 1.8V 正常枚举；补齐 4.19 同款 `CONFIG_EXFAT_FS=y`/`CONFIG_NLS_UTF8=y` 和 `/vendor/etc/fstab.redroid` `voldmanaged`（只匹配卡槽 `11240000.mmc`，不匹配 eMMC `11230000.mmc`）后，Android 原生 `vold` 已完成 `fsck.exfat` 检查并将 exFAT 主分区挂载到 `/storage/<UUID>`（`MOUNTED`、`VISIBLE_FOR_WRITE`、FUSE 对 App 可见），跨正常冷重启持久验证通过。完整证据与零写卡核验见 [MicroSD/exFAT 专项报告](microsd-exfat-alignment.md)。
 5. **音频（用户 m08163 授权下仅做最小内核通路验证，Android 音频服务未持久启用）**：
    - 在用户明确授权（`允许测试允许测试音频，但我不在线`）和承诺的安全边界内，做了一次最小侵入的 ALSA 混音器 + PCM 通路验证：
      - 播放：mixer 路由切到听筒/线路输出衰减档（`Lineout Volume` 保持原值 `0` 即 -10dB 衰减，未调高音量），播放 40ms、幅度 ±100/32767（-50dBFS）带淡入淡出的 1kHz 正弦波，总发声窗口 ≤50ms。

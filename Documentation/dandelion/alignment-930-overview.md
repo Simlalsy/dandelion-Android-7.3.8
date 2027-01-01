@@ -36,7 +36,7 @@
 | **指纹（Goodix）** | **硬件不存在 / 正式关闭** | 本机主板未贴装指纹模组。SPI0 真机按原厂 `gf_spi_tee.c` 复位并读芯片 ID，MISO 全部为 `0xFF` 无从机应答；4.19 DT 的 `goodix-fp` 是多 SKU 共用模板节点。不移植指纹 HAL/私有 TEE 栈，不列为待恢复项。 |
 | 加速度/陀螺仪/光线/距离 | 平台级未移植 | 4.19 走 SCP 协处理器专用总线 + Nanohub（`ACCELHUB`/`ALSPSHUB`/`NANOHUB`/`NANOHUB_MTK_IPI`）。主线无该私有栈；AP 侧 6 条 I2C 只读扫描仅充电器 `0x6b` 应答，`sensorservice` 报 `No Sensors on the device`。 |
 | Android 音频应用层 | **未持久启用** | 仅做过严格最小侵入的内核 ALSA 验证：-50dBFS 级别 40ms 播放、150ms 内存采集非零峰值；50 个 mixer 控件逐项恢复原值（`restored_exact=1`），录音只在内存、不保存，未授予任何 App `RECORD_AUDIO`。Android Audio HAL / AudioService 未持久接入，扬声器响度/通话未测。 |
-| MicroSD | 驱动与供电就绪，未实测挂载 | `mmc@11240000` 已 `okay`，卡检测 GPIO1 与 `vmch`/`vmc` 稳压器配置齐全；卡槽无卡，待机 `off`/`disabled` 正常，插卡挂载与读写尚未验证。 |
+| MicroSD | ✅ 已真机自动挂载并验证 | `mmc@11240000` 已 `okay`，卡槽实插 58.6 GiB SDXC 卡（UHS-I SDR104 / 4-bit / 1.8V）；内核已补 4.19 同款 `CONFIG_EXFAT_FS=y`/`NLS_UTF8=y`，配 `/vendor/etc/fstab.redroid` `voldmanaged` 后原生 `vold` 将 exFAT 主分区自动挂载到 `/storage/<UUID>`（FUSE 对 App 可见）。详见 [MicroSD/exFAT 专项报告](microsd-exfat-alignment.md)。 |
 | 相机画质精调 | 可用出图，非专业标定 | 3A 使用开源 `ipa_soft_simple` 通用调谐，未做专业 ISP 标定；`camera_hal.yaml` 的 `rotation: 90` 为默认值，未做屏幕视觉方向确认。 |
 
 ### 2.1 关键实测数值索引
@@ -185,7 +185,7 @@ Android 侧还应**卸载旧版 `LiveView` 后重装本分支的新版 APK**（�
 - **指纹**：主板未贴装指纹模组，不移植指纹 HAL、TEE 指纹栈，也不作为待办功能。
 - **SCP 私有传感器**：加速度、陀螺仪、光感、距离依赖 SCP Nanohub/CHRE 栈，7.3.8 主线未移植，不宣称传感器可用。
 - **Android 音频**：Audio HAL/AudioService 未持久启用，未验证扬声器响度、通话音质或媒体播放；已做的只是可恢复的内核 ALSA 最小通路验证。
-- **MicroSD**：仅确认控制器、检测脚与供电配置就绪；空槽未插卡，不宣称挂载/读写能力。
+- **MicroSD**：已完成 SDXC exFAT 只读挂载与 Android `vold` 自动挂载到 `/storage/<UUID>` 验证（只读与系统挂载验证，未向用户卡内写入测试文件）；详见 [MicroSD/exFAT 专项报告](microsd-exfat-alignment.md)。
 - **GNSS 坐标 fix**：框架星况已通，但室内未解出真实坐标，窗边/户外表现未在此次测试中验证，不承诺任何室内定位可用性。
 - **GNSS 手机端独立解算**：`zz930_gnss_local.hpp` 已整理为 C++ 源码，但手机端独立接入未完成验证，不宣称离线/独立定位已上线。
 - **GNSS 外部星历**：PC 工具预载的是公开 BKG 广播星历，依赖公共服务器可达性与当日数据；无法保证长期网络可用，辅助星历不改变零假注入原则。

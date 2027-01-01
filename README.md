@@ -44,7 +44,7 @@
 | 手动对焦（VCM） | ✅ | ChipNext **CN3927AF** 对焦马达（I2C2 `0x0c`，`vcamio` 1.8V + `vldo28` 2.8V 两路供电、EDLC 初始化、写 DAC 后 20ms 建立延时）已内建为 V4L2 `MEDIA_ENT_F_LENS` 子设备并挂接 `lens-focus`；支持 Android 标准手动对焦（`CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` → `LensPosition` → DAC），真机芯片回读 `0D→0`、`7.14D→511`、`12.14D→870` 精确重复，退出会话自动归位 DAC 0 省电；重启后 `/dev/v4l-subdev*` 权限自动就绪 |
 | 13MP 全像素模式 | ✅ | `hi1337` 双模式：默认 binning 预览 `2104×1560`（30 fps）+ 全像素 `capture_4208x3120_30fps`（`link_freq=720MHz`、4-lane 1440Mbps/lane，寄存器表与 4.19 逐对一致，像素阵列元数据 `[4208 3120]`、物理像面 `≈4.225×3.136 mm`）；软 ISP 输出上限 `4200×3120`，13MP JPEG（约 4.4 MB，`EXIF tag=1`）与 13MP 预览均全幅无接缝。gralloc `lockYCbCr` 后备布局查询修复了 Rogue HIDL gralloc 2.0 下 `0x22` 3 平面 YUV 预览条纹/绿底问题 |
 | 前置摄像头（GC5035 5MP） | ⚠️ | 驱动与双摄链路、跨重启自动加载、前摄 30 fps 出流、前后摄元数据隔离（前摄无闪光灯/定焦/像面 2.90×2.17mm/焦距 2.23mm，手电筒绑定真实后摄 ID）与前后摄切换均已真机验证；**前摄预览左右镜像/旋转观感与前摄 JPEG 成片方向尚未肉眼复核**（测试遵守隐私未拍用户、未存图）；详见[前置相机 GC5035 对齐专项报告](Documentation/dandelion/front-camera-gc5035-alignment.md) |
-| 相机 / 3A 与平台已知限制 | ⚠️ | 3A 为 CPU 软件轻量实现，复杂光照下色彩/白平衡为基础水平（已按 4.19 NVRAM 对齐 `againMax=16`、目标亮度 `50/255`、高光阈值 `240/255`；离线提取的 4.19 AWB/CCM 候选未在白天良好光照下完成 A/B，故不作为默认配置）；CPU 模式下不支持数码变焦（`maxZoom=1.0`）与 AF/AE 区域选择（点按测光在 App 内安全回退）；13MP 预览受 CPU 解拜耳开销约 6–7 fps（JPEG 与硬件出流正常）；主摄无自动 AF 算法（仅手动 `AF_MODE_OFF`） |
+| 相机 / 3A 与平台已知限制 | ⚠️ | 3A 为 CPU 软件轻量实现，复杂光照下色彩/白平衡为基础水平（已按 4.19 NVRAM 对齐 `againMax=16`、目标亮度 `50/255`、高光阈值 `240/255`，并已启用经真机 A-B-A 实拍交叉与跨重启验证的 4.19 AWB locus（配本模组实测 `unitGain`）与 `ColourGains` 元数据上报、修复了 CPU 分区统计；4.19 CCM 候选未做真机 A/B，暂不作默认）；CPU 模式下不支持数码变焦（`maxZoom=1.0`）与 AF/AE 区域选择（点按测光在 App 内安全回退）；13MP 预览受 CPU 解拜耳开销约 6–7 fps（JPEG 与硬件出流正常）；主摄无自动 AF 算法（仅手动 `AF_MODE_OFF`） |
 | GPU | ✅ | 闭源 PowerVR DDK（`pvrsrvkm.ko` / `pvr7_compat.ko`）在严格保持 GPU ABI 的前提下正常加载与渲染 |
 | GNSS 定位芯片与框架 | ⚠️ | `gps_drv` 内核模块、`/dev/stpgps`、WMT GPS 供电与外部 LNA（GPIO91）均真机打通；芯片固件完整下发后输出 1 Hz 原始测量（`FE29` CRC 零错误），可锁定多颗卫星（`state=0x40`），AOSP GNSS AIDL HAL 与 `LocationManager` 星况回调已接入持久运行。室内深处 C/N0 约 20–28 dB-Hz，未解出独立坐标（不注入假定位）；附 PC 端开源 `opengps-mtk` 辅助解算工具 |
 | MicroSD 卡槽 | ⚠️ | 内核 `MMC_MTK` 与 DT 节点、卡检测 GPIO 和供电 regulator 已配置就绪；因测试时未插入存储卡，未做文件系统挂载实测 |
@@ -235,7 +235,7 @@ python3 scripts/dandelion/verify_boot.py /path/to/output-boot.img \
 
 - [功能对齐与持久化总览](Documentation/dandelion/alignment-930-overview.md)：架构说明、根因对照、快速上手与回滚清单。
 - [完整真机对齐测试报告（脱敏版）](Documentation/dandelion/alignment-930-test-report.md)：包含 Wi-Fi/BT 全协议栈测试、相机 30 fps 长稳 soak、20 步全量回滚往返验证、55 项持久文件哈希一致性核验等原始数据（SSID、MAC、周边设备名与设备序列号已脱敏）。
-- [相机 4.19 对齐专项报告（脱敏版）](Documentation/dandelion/camera-4p19-alignment.md)：方向角定标与 `TextureView` 变换矩阵、CAMSV `IMGO_XSIZE` 字节单位根因与 13MP 接缝破解、CN3927AF 手动对焦全链路、gralloc `lockYCbCr` 布局修复、4.19 NVRAM 3A 参数与真机重启持久化核验数据。
+- [相机 4.19 对齐专项报告（脱敏版）](Documentation/dandelion/camera-4p19-alignment.md)：方向角定标与 `TextureView` 变换矩阵、CAMSV `IMGO_XSIZE` 字节单位根因与 13MP 接缝破解、CN3927AF 手动对焦全链路、gralloc `lockYCbCr` 布局修复、4.19 NVRAM 3A 与 AWB locus 参数、CPU 分区统计根因修复与真机重启持久化核验数据。
 - [前置相机 GC5035 对齐专项报告（脱敏版）](Documentation/dandelion/front-camera-gc5035-alignment.md)：GC5035 2-lane 物理端口与 lane 定案、MCLK 26MHz、`vcamd` 1.1V/1.2V 共享轨投票冲突修复、`seninf` PM 连带唤醒解耦、Streams API 路由修复、开机前同步 `insmod` 持久化与真机双摄切换验证数据、待肉眼复核项与 provider 安全运维纪律。
 
 ---

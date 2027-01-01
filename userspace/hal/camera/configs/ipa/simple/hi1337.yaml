@@ -34,11 +34,21 @@ algorithms:
       # moving black with scene content (which skews AWB ratios and AGC mean).
       blackLevel: 3072
   - Awb:
-      # No custom grey locus / unitGain: the stock AWB_NVRAM_T gain tables are
-      # Q9 fixed point (512 = 1.0x) but their CT-to-tuple mapping was not
-      # confirmed, so keep the built-in grey-world + zone refinement defaults.
-      # Defaults: warmth 0.0, band 0.12, greyThreshold 0.15, darkLevel 0.03,
-      # speed 0.5, flareCompensation 0.0, no locus.
+      # Stock 4.19 AWB_NVRAM_T.rLightAWBGain[] Q9 locus scaled to this module unit
+      # via unitGain anchored at live-measured neutral gains (1.2538, 1.0646).
+      locus:
+        - {ct: 2300, r: 0.8590604027, b: 3.7130872483}
+        - {ct: 2850, r: 1.0820312500, b: 3.0742187500}
+        - {ct: 3750, r: 1.5546875000, b: 2.6210937500}
+        - {ct: 4175, r: 1.7988281250, b: 2.6953125000}
+        - {ct: 5100, r: 1.7695312500, b: 2.1289062500}
+        - {ct: 6500, r: 2.0527343750, b: 1.5175781250}
+      unitGain:
+        r: 0.6107950523
+        b: 0.7015124839
+      # Dark-scene initial locus fallback anchored to measured room neutral point.
+      darkCt: 6500
+      band: 0.20
   - Adjust:
       # Defaults only (contrast 1.0, saturation 1.0, power transfer, toneKnee 0.6).
   - Agc:

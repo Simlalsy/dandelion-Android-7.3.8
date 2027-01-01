@@ -97,7 +97,7 @@
 | `configs/camera_hal.yaml` | `f1606aaea55cc84fdc256cb64f1163aa148e978e054a7f478cf87882e3505e8d` | 双摄版配置（前后摄 `rotation`/`focal`/`aperture` 均已生效） |
 | `configs/ipa/simple/hi1337.yaml` | `afcb3eb90c4590f46242d272a039aa349590b1a96befcbb19da3fce11b814a20` | 保持已验证的后摄基线调参（G1 NVRAM 提取版），**不替换为未经充分光照 A/B 验证的 AWB 候选文件** |
 | 早期含 Gc5035 helper 的 `ipa_soft_simple.so`（历史记录） | `32721cce7baf48fa9862e4ed6eea50cb65eb684099a23c4c538409177c96d9dd` | 早期增量路径构建，含 `CameraSensorHelperGc5035` |
-| **当前手机持久 `ipa_soft_simple.so`**（干净全量构建） | `135679625e532a03f01e03bc809cf366263c823e4ede29ce14f9a061b8cee114` | 当前真机正在运行；含补丁第 13、14 项的整套 4 库精确 SHA 见 `userspace/hal/camera/README.md` |
+| **当前手机持久 `ipa_soft_simple.so`**（干净全量构建）（当时快照） | `135679625e532a03f01e03bc809cf366263c823e4ede29ce14f9a061b8cee114` | 当前真机正在运行；含补丁第 13、14 项的整套 4 库精确 SHA 见 `userspace/hal/camera/README.md` |
 
 持久内核（`boot` 分区 `/dev/block/mmcblk0p33`）SHA-256：
 `c167d8919ac41ed813f8b43eb15084653be85c0c2476aac3ce778ac51a460c86`

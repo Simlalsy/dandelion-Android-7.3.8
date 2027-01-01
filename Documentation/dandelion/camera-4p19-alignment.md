@@ -136,7 +136,7 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 | `dandelion-libcamera.patch`（37,694 B，17 个文件） | `bcc16a562dced9a5fbb0c829644abdfba189f176449b2947a52bdacb1e50efcb`（纯上游 `8cc8d955` 一键打补丁复现完整源码树） |
 | `dandelion-camera.rc` | `def6e4a0de227a1ede643f09dcf6d635b8e31ea6971c992449e4f390add4c824` |
 | `zz930hal-prep.sh` | `affcb107c3feb4d3b800abd108ad666bd93755454386ad6963e20660f1a31bb6` |
-| `hi1337.yaml` / `configuration.yaml` / `camera_hal.yaml` | `afcb3eb90c4590f46242d272a039aa349590b1a96befcbb19da3fce11b814a20` / `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` / `39e590d94fd359c3f4277babe393577d12bbf248c41866eecb3f6539a270b927` |
+| `hi1337.yaml` / `configuration.yaml` / `camera_hal.yaml`（2026-12-31 基线历史快照） | `afcb3eb90c4590f46242d272a039aa349590b1a96befcbb19da3fce11b814a20` / `c530b2ac12eba05d96a60165c1176b9484ffefed248df6fe9fd6149a7d45fd04` / `39e590d94fd359c3f4277babe393577d12bbf248c41866eecb3f6539a270b927` |
 
 ## 8. 真机重启持久化验证流程记录
 
@@ -179,5 +179,38 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 | 数码变焦 `SCALER_MAX_ZOOM` 与点按测光区域 | CPU 模式下受限 | 上游 `simple` 管线 `canCrop()` 仅在 `mode: gpu` 开放；`maxRegions=[0,0,0]`，点按测光请求会被 HAL 拒绝，`LiveView` 捕获后打印 `FEATURE_UNSUPPORTED` 并安全回退，不崩溃 |
 | 13MP 预览流畅度 | 6–7 fps（CPU 软 ISP） | 硬件出流为满 30 fps，瓶颈在纯 CPU 对 `4200×3120` RAW10 解拜耳与 `PostProcessorYuv` 转换；默认 1280×960 预览满 30 fps |
 | 陀螺仪/加速度计辅助 EIS/OIS 或传感器驱动 | 未接入 | 4.19 传感器挂在 SCP 协处理器私有总线 + Nanohub，7.3.8 内核未移植 SCP IPI/Nanohub 栈 |
-| 曝光锁定 / 手动 ISO / 手动快门 | 未开放 | `aeLockAvailable=false`、`aeAvailableModes=[ON]`（当前仅自动曝光模式）；AWB 自定义色温 locus 保守未写 |
+| 曝光锁定 / 手动 ISO / 手动快门 | 未开放 | `aeLockAvailable=false`、`aeAvailableModes=[ON]`（当前仅自动曝光模式）；4.19 AWB locus 已配 `unitGain` 启用（见第 10 节）；CCM 保守未写默认 |
 | 音频相关 | 不在范围 | 相机栈与 LiveView 均不声明、不请求 `RECORD_AUDIO`，不使用麦克风；原生 AOSP `Camera2` App 强制要求录音权限，故不作为验证入口（推荐用 `LiveView` 或去除录音门控的开源验证 App） |
+
+## 10. 4.19 AWB locus 真机启用与 CPU 软 ISP 分区统计根因修复（2027-01-01 真机验证）
+
+本节为后摄 AWB/CCM 对齐（目标 C）的最新结论。前文第 4/7 节快照表中记录的 `hi1337.yaml` SHA `afcb3eb9...` 与 IPA `.so` 早期哈希均为 2026-12-31 基线阶段的历史快照；当前仓库默认配置与设备持久运行值以本节和第 2 节说明及 `userspace/hal/camera/README.md` 为准。
+
+### 10.1 为什么早期直接上原厂 locus 会出现蓝紫偏色
+
+1. **未做单位增益缩放的 MTK 原厂金样 locus**：原厂 `AWB_NVRAM_T.rLightAWBGain` 是 Q9 格式的金样模块色温轨迹。locus 节点在 4000K 附近处于荧光灯段，`r≈1.69, b≈2.67`（`b/r≈1.58`）。`ipa_simple` 的 `Awb` 在没有 `unitGain` 时默认 `unitR=1, unitB=1`；当分区灰世界无法收敛（`!zoned && !converged_`）时，`Awb::process` 会把增益设为 `atCt(darkCt_)`（默认 `darkCt=4000`）。把未经缩放的 locus 直接写入 YAML 在暗光下实测锁死在 `darkCt` 点，JPEG 均值 `RGB≈[109, 93, 136]`、`B/G≈1.46–1.58`，画面明显蓝紫偏色。
+2. **CPU 软 ISP 按行统计根本不填 `awbZones`（真正的底层根因）**：在 `src/libcamera/software_isp/swstats_cpu.h` 中，`zoneRow_` 默认 `-1`，只在整帧函数 `processMtisp10Frame2` 内赋值；而 CPU 模式（`configuration.yaml` `mode: cpu`）由 `DebayerCpu` 通过 `processLine0`/`processLine2` 驱动统计，从不走 `processMtisp10Frame2`。结果 `statsBGGR12Line0` 内 `if (zoneRow_ >= 0)` 的分区填充块从不执行，192 个 `awbZones` 的 `samples` 恒为 0，`Awb::zoneGains` 每次都在 `zones.size() < kMinGreyZones(6)` 处返回 `false`。换句话说，在此之前 CPU 模式下分区灰世界、locus 灰区投影、`band` 约束全部是未生效代码。
+3. **Android HAL 漏传白平衡增益结果**：IPA `awb.cpp` 写入了 `controls::ColourGains`，但 `camera_device.cpp` 结果转换未把它映射为 `ANDROID_COLOR_CORRECTION_GAINS` 且 `availableResultKeys_` 未声明该键，导致 App 端 `CaptureResult.get(COLOR_CORRECTION_GAINS)` 返回 `null`（实测日志一度打印 `awb_r=0.0`），难以直接观测 IPA 内部白平衡状态。
+
+### 10.2 修复与单位增益标定方法
+
+- **代码修复（补丁第 15、16 项）**：
+  - 把 `zoneRow` 改为显式参数传给 `stats0_`（`processLine0`/`processLine2` 内按 `y * kAwbZonesY / window_.height` 计算并夹在 `[0, kAwbZonesY-1]`），删除共享成员 `zoneRow_`，消除多线程写竞争且不改变 `SwIspStats` 共享内存布局；`statsBGGR12Line0` 按 12-bit 尺度累加分区 `r/g/b/samples/clipped`。
+  - HAL 将 `controls::ColourGains` 映射为 `{r, 1.0, 1.0, b}` 写入 `resultMetadata` 并加入 `availableResultKeys_`。
+- **本模组 `unitGain` 锚定法（可复用，不重复造轮子）**：
+  - 先装无 locus 的基线 YAML（只带 G1 已验证的 AE 参数与 `blackLevel`），在已补上 `ColourGains` 上报的 HAL 上从 App `A3_META` 读取 IPA 在本场景真实收敛增益：`awb_r ≈ 1.2538`、`awb_b ≈ 1.0646`（等价原始线性响应比 `R:G:B ≈ 0.80:1:0.94`）。
+  - `awb.cpp` 内部将 locus 存为 `log(r * unitR)` 与 `log(b * unitB)`，因此取 `unitR = 1 / 1.2538 * norm ≈ 0.61079505`、`unitB = 1.2538 * 1.0646` 的反比标定系数（精确值 `unitGain.r=0.6107950523, unitGain.b=0.7015124839`），使 6500K（D65）locus 点的等效增益与本模组在该照明下的实测中性增益对齐；并设 `darkCt: 6500`（让未收敛时的初始/兜底点落在 D65 中性感光区，避开 4000K 荧光灯段的未收敛跳变）与 `band: 0.20`（允许灰区在 locus 两侧 ±0.20 log 带宽内自由跟随场景，超出边界时平滑投影回 locus 轨迹）。
+  - 最终默认 `hi1337.yaml` 保留原厂 G1 AE 参数（`target=0.19607843`、`highlightLevel=0.94117647`、`againMax=16.0`、`againStep=0.0625`）和实测 `blackLevel: 3072`，仅新增上述 `Awb` locus/`unitGain`/`darkCt`/`band`；不含未做真机 A/B 的 CCM 候选（`configs/ipa/simple/hi1337.yaml`，3,366 B，SHA-256 `e3f37bc74537f7b8834a868a89cfe85ef02caa3f42273cebf7ef8a1d8ac46ff2`）。
+
+### 10.3 真机 A/B/A 交叉验证结果（后摄非人像桌面场景，全程 `mode: cpu`）
+
+- **动态增益活性验证**（每个相位独立重启一次 provider 加载新 YAML，全部温和停启、不手动 `kill`）：
+  - 基线 YAML + 分区统计修复（无 locus）：14 s 内采样 15 次 `A3_META`，**15/15 个样本红增益各不相同**（动态分区灰世界已激活，均值 `r=1.4427, b=1.0451`）；
+  - 4.19 locus `hi1337.yaml`：14 s 内采样 14 次，**14/14 个样本各不相同**，且稳定收敛在 `r≈1.3017, b≈1.1155` 附近（全部样本在均值 ±5% 窄幅内波动，不锁死也不漂色）。
+- **A-B-A 实拍 JPEG 交叉对照**（A1 基线 → B 4.19 locus → A2 恢复基线；每次切换仅 1 次温和 provider 重启；测试照只在内存读取并拉回 PC 校验 SHA-256 后从手机立即删除，从未保存到相册）：
+  - 两组基线 A1、A2 中：画面中间斜向放置的蓝色线缆被错误渲染成**橙红/棕褐色**（被彩色 RGB 灯条干扰了未约束的灰世界/灰区选择），右上方红灯带末端泛绿、左上角屏幕白边偏绿；灰垫 `R/G≈1.10, B/G≈0.96`（蓝光偏低），亮部中性点 `B/G` 在 `0.91–1.09` 间明显摆动。
+  - 中间 B 组（4.19 locus + `unitGain`）：同一根斜向**线缆恢复真实蓝色**，右上灯带恢复**红色到蓝尖本色**（不再泛绿），左上屏幕白边恢复**中性白灰**，灰垫 `B/G` 提升至 `1.06`，亮部中性点达 **`R/G=0.989, B/G=1.005`**（接近 1.0 理想中性）；稳定帧锐度（拉普拉斯方差 `101.1`）与 JPEG 大小（约 `300 KB`）与基线（`100.7–104.0`、`~300 KB`）持平。切回 A2 后现象重新复现基线特征，确认差异确由 YAML 引起而非环境光漂移。
+- **稳定性与跨热重启持久验证**：
+  - 4 个干净全量构建库（`DAND_WORK=/root/swarm_work/cam_clean_zstats_v1`）SHA-256 与设备 `/vendor` 文件完全一致：`libcamera-base.so` `2974465e...`、`libcamera.so` `61ac47eb...`、`ipa_soft_simple.so` `31330533...`、`camera.libcamera.so`（设备 `camera.redroid.so`）`a77126aa...`。
+  - 经 `/vendor/bin/zz930-reboot-android` 正常热重启 **97.6 s** 回 Android 后，`boot`（`c167d8919ac41ed813f8b43eb15084653be85c0c2476aac3ce778ac51a460c86`）与 `recovery`（`4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551`）分区 SHA 未变；4 个 `.so` 与新 `hi1337.yaml` SHA 全部保留；后摄预览 `30 fps`、AWB 增益动态响应、VCM 手动对焦正常且关流归 `0`、双摄自动 `suspended`、熄屏充电、`E libcamera` 为 `0`、无新增 native 墓碑。
+

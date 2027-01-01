@@ -25,6 +25,72 @@ index 9835fd7..ee9b679 100644
  template<typename T>
  decltype(auto) abs_diff(const T &a, const T &b)
  {
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 8eeee4e..17f4c9f 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -69,7 +69,10 @@ public:
+ 		    y >= (window_.y + window_.height))
+ 			return;
+ 
+-		(this->*stats0_)(src, stats_[statsBufferIndex]);
++		int zoneRow = window_.height ? static_cast<int>(y * SwIspStats::kAwbZonesY / window_.height) : -1;
++		if (zoneRow >= static_cast<int>(SwIspStats::kAwbZonesY))
++			zoneRow = SwIspStats::kAwbZonesY - 1;
++		(this->*stats0_)(src, stats_[statsBufferIndex], zoneRow);
+ 	}
+ 
+ 	void processLine2(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+@@ -81,28 +84,31 @@ public:
+ 		    y >= (window_.y + window_.height))
+ 			return;
+ 
+-		(this->*stats2_)(src, stats_[statsBufferIndex]);
++		int zoneRow = window_.height ? static_cast<int>(y * SwIspStats::kAwbZonesY / window_.height) : -1;
++		if (zoneRow >= static_cast<int>(SwIspStats::kAwbZonesY))
++			zoneRow = SwIspStats::kAwbZonesY - 1;
++		(this->*stats2_)(src, stats_[statsBufferIndex], zoneRow);
+ 	}
+ 
+ 	Signal<uint32_t, uint32_t> statsReady;
+ 
+ private:
+-	using statsProcessFn = void (SwStatsCpu::*)(const uint8_t *src[], SwIspStats &stats);
++	using statsProcessFn = void (SwStatsCpu::*)(const uint8_t *src[], SwIspStats &stats, int zoneRow);
+ 	using processFrameFn = void (SwStatsCpu::*)(MappedFrameBuffer &in);
+ 
+ 	int setupStandardBayerOrder(BayerFormat::Order order);
+ 	/* Bayer 8 bpp unpacked */
+-	void statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats, int zoneRow);
+ 	/* Bayer 10 bpp unpacked */
+-	void statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats, int zoneRow);
+ 	/* Bayer 12 bpp unpacked */
+-	void statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats, int zoneRow);
+ 	/* Bayer 10 bpp packed */
+-	void statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats);
+-	void statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats, int zoneRow);
++	void statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats, int zoneRow);
+ 	/* Bayer 12 bpp packed */
+-	void statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats);
+-	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
++	void statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats, int zoneRow);
++	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats, int zoneRow);
+ 
+ 	void processBayerFrame2(MappedFrameBuffer &in);
+ 	void processMtisp10Frame2(MappedFrameBuffer &in);
+@@ -124,8 +130,6 @@ private:
+ 	unsigned int stride_;
+ 	unsigned int sumShift_;
+ 
+-	/* The white balance zone row of the line being gathered, -1 for none */
+-	int zoneRow_ = -1;
+ 	/* Flare statistics are only enabled by the full-frame EGL path. */
+ 	Size inputSize_;
+ 	bool colorEnabled_ = false;
 diff --git a/src/android/camera3_hal.cpp b/src/android/camera3_hal.cpp
 index 0d3a0ad..bbcabb9 100644
 --- a/src/android/camera3_hal.cpp
@@ -102,7 +168,7 @@ index 0d3a0ad..bbcabb9 100644
  
  /*
 diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
-index 14ceb3b..36d1086 100644
+index 14ceb3b..60aa4f2 100644
 --- a/src/android/camera_capabilities.cpp
 +++ b/src/android/camera_capabilities.cpp
 @@ -13,6 +13,7 @@
@@ -113,7 +179,15 @@ index 14ceb3b..36d1086 100644
  
  #include <hardware/camera3.h>
  
-@@ -1127,7 +1128,7 @@ int CameraCapabilities::initializeStaticMetadata()
+@@ -903,6 +904,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 
+ 	availableResultKeys_ = {
+ 		ANDROID_COLOR_CORRECTION_ABERRATION_MODE,
++		ANDROID_COLOR_CORRECTION_GAINS,
+ 		ANDROID_CONTROL_AE_ANTIBANDING_MODE,
+ 		ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION,
+ 		ANDROID_CONTROL_AE_LOCK,
+@@ -1127,7 +1129,7 @@ int CameraCapabilities::initializeStaticMetadata()
  	}
  
  	int32_t sensitivityRange[] = {
@@ -122,7 +196,7 @@ index 14ceb3b..36d1086 100644
  	};
  	staticMetadata_->addEntry(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
  				  sensitivityRange);
-@@ -1273,7 +1274,10 @@ int CameraCapabilities::initializeStaticMetadata()
+@@ -1273,7 +1275,10 @@ int CameraCapabilities::initializeStaticMetadata()
  		    ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
  
  	/* Flash static metadata. */
@@ -134,7 +208,7 @@ index 14ceb3b..36d1086 100644
  	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE,
  				  flashAvailable);
  
-@@ -1311,13 +1315,18 @@ int CameraCapabilities::initializeStaticMetadata()
+@@ -1311,13 +1316,18 @@ int CameraCapabilities::initializeStaticMetadata()
  	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
  				  opticalStabilizations);
  
@@ -155,7 +229,7 @@ index 14ceb3b..36d1086 100644
  
  	/* Noise reduction modes. */
  	{
-@@ -1623,6 +1632,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+@@ -1623,6 +1633,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
  	uint8_t afMode = ANDROID_CONTROL_AF_MODE_OFF;
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
  
@@ -168,7 +242,7 @@ index 14ceb3b..36d1086 100644
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_TRIGGER, afTrigger);
  
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index c8aaaac..d158310 100644
+index c8aaaac..d6082a3 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
 @@ -607,6 +607,13 @@ void CameraDevice::stop()
@@ -248,6 +322,21 @@ index c8aaaac..d158310 100644
  	value = ANDROID_LENS_STATE_STATIONARY;
  	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
  
+@@ -1850,6 +1888,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 		resultMetadata->addEntry(ANDROID_SENSOR_FRAME_DURATION,
+ 					 *frameDuration * 1000);
+ 
++	const auto &colourGains = metadata.get(controls::ColourGains);
++	if (colourGains && colourGains->size() == 2) {
++		const float gains[4] = {
++			(*colourGains)[0], 1.0f, 1.0f, (*colourGains)[1]
++		};
++		resultMetadata->addEntry(ANDROID_COLOR_CORRECTION_GAINS, gains, 4);
++	}
++
+ 	/*
+ 	 * The sensitivity the frame was taken at, ISO 100 at unity gain: the
+ 	 * sensor's analogue gain times the ISP's digital gain, within the
 diff --git a/src/android/camera_stream.cpp b/src/android/camera_stream.cpp
 index 3890d90..36859d6 100644
 --- a/src/android/camera_stream.cpp
@@ -1031,3 +1120,108 @@ index 5737e6f..eb7583e 100644
  	       name.substr(prefix.size(), hashLength).find_first_not_of("0123456789abcdef") ==
  		       std::string_view::npos &&
  	       name.substr(suffixOffset).find_first_not_of(
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 78a623d..6efbe5d 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -201,7 +201,7 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	stats.sum_.g() += sumG;     \
+ 	stats.sum_.b() += sumB;
+ 
+-void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats, int)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x;
+ 	const uint8_t *src1 = src[2] + window_.x;
+@@ -226,7 +226,7 @@ void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats, int)
+ {
+ 	const uint16_t *src0 = (const uint16_t *)src[1] + window_.x;
+ 	const uint16_t *src1 = (const uint16_t *)src[2] + window_.x;
+@@ -252,7 +252,7 @@ void SwStatsCpu::statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats, int zoneRow)
+ {
+ 	const uint16_t *src0 = (const uint16_t *)src[1] + window_.x;
+ 	const uint16_t *src1 = (const uint16_t *)src[2] + window_.x;
+@@ -274,8 +274,8 @@ void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats)
+ 		/* divide Y by 16 for 12 -> 8 bpp value */
+ 		SWSTATS_ACCUMULATE_LINE_STATS(16)
+ 
+-		if (zoneRow_ >= 0) {
+-			SwIspStats::AwbZone &zone = stats.awbZones[zoneRow_ * SwIspStats::kAwbZonesX +
++		if (zoneRow >= 0) {
++			SwIspStats::AwbZone &zone = stats.awbZones[zoneRow * SwIspStats::kAwbZonesX +
+ 								  x * SwIspStats::kAwbZonesX / window_.width];
+ 			zone.r += r;
+ 			zone.g += g;
+@@ -315,7 +315,7 @@ void SwStatsCpu::statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats, int)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 5 / 4;
+ 	const uint8_t *src1 = src[2] + window_.x * 5 / 4;
+@@ -341,7 +341,7 @@ void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats, int)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 5 / 4;
+ 	const uint8_t *src1 = src[2] + window_.x * 5 / 4;
+@@ -367,7 +367,7 @@ void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats, int)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 3 / 2;
+ 	const uint8_t *src1 = src[2] + window_.x * 3 / 2;
+@@ -393,7 +393,7 @@ void SwStatsCpu::statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats)
+ 	SWSTATS_FINISH_LINE_STATS()
+ }
+ 
+-void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats)
++void SwStatsCpu::statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats, int)
+ {
+ 	const uint8_t *src0 = src[1] + window_.x * 3 / 2;
+ 	const uint8_t *src1 = src[2] + window_.x * 3 / 2;
+@@ -685,7 +685,8 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
+ 		/* linePointers[0] is not used by any stats0_ functions */
+ 		linePointers[1] = src;
+ 		linePointers[2] = src + stride_;
+-		(this->*stats0_)(linePointers, stats_[0]);
++		const int zoneRow = window_.height ? static_cast<int>(y * SwIspStats::kAwbZonesY / window_.height) : -1;
++		(this->*stats0_)(linePointers, stats_[0], zoneRow);
+ 		src += stride_ * 2;
+ 	}
+ }
+@@ -823,14 +824,13 @@ void SwStatsCpu::processMtisp10Frame2(MappedFrameBuffer &in)
+ 		/* linePointers[0] is not used by any stats0_ functions */
+ 		linePointers[1] = reinterpret_cast<const uint8_t *>(lines[0].data());
+ 		linePointers[2] = reinterpret_cast<const uint8_t *>(lines[1].data());
+-		zoneRow_ = y * SwIspStats::kAwbZonesY / window_.height;
++		const int zoneRow = y * SwIspStats::kAwbZonesY / window_.height;
+ 		flareZoneRow_ = std::min<unsigned int>(
+ 			(window_.y + y) * SwIspStats::kAwbZonesY / inputSize_.height,
+ 			SwIspStats::kAwbZonesY - 1);
+-		(this->*stats0_)(linePointers, stats_[0]);
++		(this->*stats0_)(linePointers, stats_[0], zoneRow);
+ 		src += stride_ * 2;
+ 	}
+-	zoneRow_ = -1;
+ 	flareZoneRow_ = -1;
+ }
+ 

@@ -50,6 +50,8 @@
     - `camera_capabilities.cpp`：`flash.info.available` 仅对 `CAMERA_FACING_BACK` 且补光灯节点存在的相机报 `true`，无前灯的前摄报 `false`；`minimumFocusDistance`（`14.2857` 或 `0.0`）、`hyperfocalDistance`（`0.3333` 或 `0.0`）、`focusDistanceCalibration`（`APPROXIMATE` 或 `UNCALIBRATED`）以及请求模板中是否写入 `LENS_FOCUS_DISTANCE` 默认值，全部按该相机 `camera_->controls()` 是否包含 `controls::LensPosition`（即有 VCM 对焦马达）决定。修复前前摄会错误继承后摄的闪光灯与 `14.2857 D` 对焦参数。
     - `camera_device.cpp`：仅当相机支持 `controls::LensPosition` 时处理 `LENS_FOCUS_DISTANCE` 并执行 `controls.set(LensPosition)`，彻底消除无对焦马达前摄初始化时的 `Control 0x00000028 is not valid` `E libcamera` 报错。
     - `camera3_hal.cpp`：`hal_set_torch_mode` 不再写死只允许 `camera_id == "0"`（libcamera 相机 ID `"0"`/`"1"` 随子设备枚举顺序变化），改为遍历 `CameraHalManager` 找到 `CAMERA_FACING_BACK` 的真实相机 ID 进行匹配；前摄不再能误绑定或点亮后摄闪光灯。
+15. **Android 白平衡增益结果元数据上报（`ANDROID_COLOR_CORRECTION_GAINS`）**：`camera_device.cpp` 在构造结果 `resultMetadata` 时读取 IPA `controls::ColourGains`（`ipa_simple` 的 `Awb` 每帧写入 `{r, b}`），按 Camera2 4 元素顺序 `{rGain, 1.0f, 1.0f, bGain}` 写入 `ANDROID_COLOR_CORRECTION_GAINS`；`camera_capabilities.cpp` 将其加入 `availableResultKeys_`。修复前框架端 `CaptureResult.get(COLOR_CORRECTION_GAINS)` 恒为 `null`（App 读到的实时白平衡增益为 0）。
+16. **CPU 软 ISP 按行统计补齐白平衡分区 `awbZones`（分区灰世界与 locus 约束的根因修复）**：上游 `SwStatsCpu` 仅在整帧路径 `processMtisp10Frame2`（供 `mode: gpu`/EGL 路径调用）里设置 `zoneRow_`；CPU 模式 `DebayerCpu` 走的是多线程按行路径 `processLine0`/`processLine2`（从不调用 `processFrame`），导致共享成员 `zoneRow_` 永远为 `-1`，`statsBGGR12Line0` 中的分区累加分支从未执行，`awbZones`（16×12 共 192 个分区）恒全 0。因此 `ipa_simple` 的 `Awb::zoneGains` 永远因有效灰区数 `< 6` 返回 `false`，分区灰世界与 locus 投影在 CPU 模式下完全未生效。本补丁把 `zoneRow` 改为显式函数参数传入 `stats0_`（删除共享成员 `zoneRow_`，避免多线程写竞争，且不改动共享内存 `SwIspStats` 结构 ABI）：`processLine0`/`processLine2` 按当前行号 `y` 映射到 `0..kAwbZonesY-1` 分区并传入，`statsBGGR12Line0` 按 12-bit 尺度累加各分区 `r/g/b/samples/clipped`（数值尺度与 AGC/AWB 的 `zoneBlack = black * 16` 预期一致）。
 
 ## 3. 从零复现构建
 
@@ -179,6 +181,7 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 | 曝光 margin / 最大增益 | `margin=7`、曝光最小 `7` 行；`AE_NVRAM_T` `u4MaxGain=16384`（Q10 = **16.0×**），精确步长 `1/16x` | 驱动 `s_ctrl(VBLANK)` 同步 `vts - 7` 上限；`hi1337.yaml` 设 `againMax: 16.0`、`againStep: 0.0625` |
 | AE 目标 / 高光阈值 | `u4AETarget=50`（`50/255`）、`u4OverExpThres=240`（`240/255`） | `hi1337.yaml` 设 `target: 0.19607843`、`highlightLevel: 0.94117647`，真机光刺激下 ISO 正常双向调节 |
 | 黑电平锁定 | 原厂 OBC 标定表未解出 | `blackLevel: 3072`（实机自动黑电平直方图锁定在 `12/255` 水平），消除黑电平随画面漂移，AE/AWB 统计更稳 |
+| AWB 色温 locus 与本模组缩放 | 原厂 `AWB_NVRAM_T.rLightAWBGain[]` Q9 增益表（2300/2850/3750/5100/6500K） | 默认 `hi1337.yaml` 启用 6 节点 locus，并用 `unitGain`（`r=0.610795, b=0.701512`）把原厂金样轨迹按本模组实测中性增益锚定，`darkCt=6500`、`band=0.20`（真机 A-B-A 实拍交叉验证） |
 | 方向与镜像 | 镜像 `IMAGE_NORMAL`（4.19 静态 `orientation=90` 是旧管线坐标系字段，非物理安装角） | 真机用户肉眼确认为 **`0°`**，预览 `rotDeg=0`、JPEG EXIF `tag=1`，无 `orientation does not match` 警告 |
 
 ### 已知限制（不夸大功能）
@@ -188,20 +191,21 @@ sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollbac
 - **`mode: gpu` 在 Redroid 容器中实测不可用**：EGL 能初始化（`EGL 1.4 Android META-EGL`），在 `stride 2632` 下能启动渲染，但实测预览只有 **约 5–6 fps** 且画面右侧出现噪点/错位条带（Redroid 容器 EGL/dmabuf 导入与显示转换层问题）。因此 `configuration.yaml` 固定 `mode: cpu`。
 - **手动对焦已打通（无自动 AF 算法）**：`minFocusDistance=14.2857`（7cm）、`focusDistanceCalibration=APPROXIMATE`，`afAvailableModes=[0]`（仅 `OFF`）。真机实测点击 `LiveView`「对焦」按钮（`AF_MODE_OFF` + `LENS_FOCUS_DISTANCE`）从芯片 I2C 实时读回 DAC：`0D`→`0`（`0x0000`）、`7.14D`→`511`（`0x1ff0`）、`12.14D`→`870`（`0x3660`），往返重复精度 100%，全程预览保持 `30fps`；关闭预览自动归位 DAC `0`。不支持 `AUTO`/`CONTINUOUS_*` 自动对焦、AF 区域选择、AE 锁定与手动 ISO/快门模式（`aeAvailableModes=[1]`、`aeLockAvailable=false`）。
 - **前置摄像头（GC5035 5MP）状态**：内核驱动、双摄 media 路由、前摄 `1296×972` 预览 30 fps 出流（`camsv2` `errors=0 recover=0`）、跨重启自动加载与前后摄切换均已真机验证（`Number of camera devices: 2`，前摄 `Facing: Front, Orientation: 270`、光圈 `2.2`、焦距 `2.23 mm`）。前摄为定焦（无 VCM，`af_modes=[OFF]`、`minFocusDistance=0`）。**前摄预览的左右镜像/旋转肉眼观感与前摄 JPEG 成片方向尚未肉眼确认**（测试遵守隐私约束未拍用户、未存图）。详见 [前置相机 GC5035 对齐专项报告](../../../Documentation/dandelion/front-camera-gc5035-alignment.md)。注意 libcamera 分配 Android `cameraId`（`"0"`/`"1"`）顺序取决于子设备异步绑定顺序，请按 `LENS_FACING` 判断前后摄而非写死 ID。
-- **AWB / CCM 4.19 标定候选未设为默认**：离线已从 4.19 提取 6 节点 AWB locus 与 CCM，但由于夜间室内场景过暗且未完成白天适度光照 A/B，默认 `hi1337.yaml` 仍保持已验证的曝光/增益参数基线。
+- **AWB 已启用 4.19 locus（配 `unitGain`），CCM 保守未设为默认**：默认 `hi1337.yaml` 现包含 4.19 原厂 6 节点 AWB locus + 本模组 `unitGain` 缩放（SHA-256 `e3f37bc74537f7b8834a868a89cfe85ef02caa3f42273cebf7ef8a1d8ac46ff2`），配合补丁第 15、16 项已在真机完成 A-B-A 实拍交叉验证与跨热重启持久验证（详见第 4 节对齐表下方说明与相机 4.19 对齐专项报告第 10 节）。4.19 CCM 矩阵候选虽已通过离线数值仿真（行和=1 保中性灰），但尚未做真机 A/B 对比，故暂不作为默认配置写入。注意：**若只抄原厂 MTK locus 而不设置本模组 `unitGain`，在暗光场景未收敛时会被锁死在 `darkCt` 处的未缩放高蓝比值上导致明显蓝紫偏色**。
 
 ### 前置 GC5035 启用后的真机持久与干净构建验证（2027-01-01 真机实测）
 
 - 当前双摄持久内核 `boot` 分区 SHA-256 为 `c167d8919ac41ed813f8b43eb15084653be85c0c2476aac3ce778ac51a460c86`（ramdisk/tail/cmdline 与基线一致），`recovery` 分区始终为 `4d39e59f4585e7bbfc846631ccb45b5bb116a2d551744c3e89f6560f484bd551` 未改动。
 - 重启后零手动 `insmod` / `chown`：前摄自动加载绑定、2 摄像头在线（`Front Orientation: 270` / `Back Orientation: 0`）；前摄预览 `live_fps_30`（`camsv2` 4s `done` 增量 124，`errors=0`），切换后摄 30 fps 且手动对焦 DAC `0/511/870` 精确、后摄 JPEG `286,773 B`（`valid=true`、`EXIF tag=1 fnum=2.2 focal=3.43`），再切回前摄仍 `live_fps_30`；关闭 App 后 VCM DAC 归 0、前摄进入 `suspended`、0 新增墓碑。
-- **当前补丁与手机持久运行库的精确对应关系（含第 13、14 项，干净全量编译 + 真机运行时验证）**：
-  - `dandelion-libcamera.patch`：大小 **39,334 B**、17 个文件，SHA-256 **`883d91f6d75d71ef7888468a17692d392c830ef31b7813edb58ab84454927c0f`**；已核验纯上游 `8cc8d955` 应用该补丁后的 `src/` 与 `include/` 与实际编译源树 `diff -r` **零差异**。
-  - 以下 4 个库由本目录原版 `setup_workdir.sh` 在**全新 `DAND_WORK` 目录**中全量干净编译（`STAGE=all rc=0`）得出，构建产物已逐一断言**不含任何临时调试统计代码字符串（`DAND_DIAG` 计数为 0）**。这批库已原子安装到手机 `/vendor` 持久目录并在真机完成双摄运行时验证，**当前手机上实际运行的 4 个 `.so` SHA-256 与下表完全一致**：
-    - `libcamera-base.so`：`6bfaaad4bff417895b4dd80e23b199e58315570021917701f8ab703f79cc6c61`（222,728 B）
-    - `libcamera.so`：`a44d9c4cdc04ebefa4102deaef6bc8255a60543063e3097668df55ba82c92d4d`（2,952,104 B）
-    - `ipa_soft_simple.so`（含 `CameraSensorHelperGc5035`）：`135679625e532a03f01e03bc809cf366263c823e4ede29ce14f9a061b8cee114`（472,008 B）
-    - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`d84a5c942cc6a20cc18001a14e8018c3cc70124908d7de60108d198e358b0d40`（840,792 B）
-  - 上述干净构建所用的精确路径环境为：`DAND_WORK=/root/swarm_work/cam_clean_multicam_v1`（长度 38 字符）、脚本包暂存目录 `/root/swarm_work/stage_multicam_clean`。由于 ELF `__FILE__` 内嵌路径字符串长度变化会影响对齐与 build-id，换其它目录路径重编会得到不同 `.so` SHA-256（源码逻辑完全相同），切勿把非同一构建路径的 SHA 混为一谈。
+- **当前补丁与手机持久运行库的精确对应关系（含第 13、14、15、16 项，干净全量编译 + 真机运行时 + 跨热重启持久验证）**：
+  - `dandelion-libcamera.patch`：大小 **48,080 B**、19 个文件，SHA-256 **`f30d69ce38e2469e919e3b57eb8bbf83625c765048c037943c6a8228f2261422`**；已独立核验纯上游 `8cc8d955` 应用该补丁后的 `src/` 与 `include/` 与干净构建树 `diff -r` **零差异**。
+  - 以下 4 个库由本目录原版 `setup_workdir.sh` 在**全新 `DAND_WORK` 目录**中全量干净编译（`STAGE=all rc=0`）得出，构建产物已逐一断言**不含任何临时调试统计代码字符串（`DAND_DIAG` 计数为 0）**。这批库已原子安装到手机 `/vendor` 持久目录并跨热重启持久验证，**当前手机上实际运行的 4 个 `.so` SHA-256 与下表完全一致**：
+    - `libcamera-base.so`：`2974465e7931b27d0c5c8045e40452bc96b77930aa5df8465af4c9f65fb25f6c`（222,712 B）
+    - `libcamera.so`：`61ac47ebe186b732f9801f3ccd7f40ede8f80ca0158d46d0559413b6f6438212`（2,952,192 B）
+    - `ipa_soft_simple.so`（含 `CameraSensorHelperGc5035`）：`313305339aab93ac66cd112415bbd5e7902aa8c735865fd11668005c691d4062`（472,048 B）
+    - `camera.libcamera.so`（设备上 `camera.redroid.so`）：`a77126aac3b4975dc26b4a974079dd47be57eb5faa96bc89b49534174bb4b886`（841,048 B）
+  - 默认 IPA 调谐文件 `configs/ipa/simple/hi1337.yaml` SHA-256 为 **`e3f37bc74537f7b8834a868a89cfe85ef02caa3f42273cebf7ef8a1d8ac46ff2`**（3,366 B），与手机 `/vendor/etc/libcamera/ipa/simple/hi1337.yaml` 逐字节一致。通过机内 `/vendor/bin/zz930-reboot-android` 正常热重启（97.6 s 回到 Android `boot_completed=1`）后，`boot`（`c167d891...`）与 `recovery`（`4d39e59f...`）分区 SHA 原封不动，上述 4 个 `.so` 与 `hi1337.yaml` SHA 全部保留；重启后后摄预览满 `30 fps`、AWB 实时增益逐帧动态响应、对焦马达正常响应且关流归 `0`、`E libcamera` 计数为 **0**、**0 新增 tombstone**、手机自动在 CDP 充电线上继续充电。
+  - 上述干净构建所用的精确路径环境为：`DAND_WORK=/root/swarm_work/cam_clean_zstats_v1`（长度 36 字符）、脚本包暂存目录 `/root/swarm_work/stage_zstats_clean`。由于 ELF `__FILE__` 内嵌路径字符串长度变化会影响对齐与 build-id，换其它目录路径重编会得到不同 `.so` SHA-256（源码逻辑完全相同），切勿把非同一构建路径的 SHA 混为一谈。
   - **增量 `.o` 缓存教训（重要警示）**：在复现本组修改时，曾使用旧的增量工作目录运行 `build_libcamera.sh core`；由于早前恢复 `debayer_cpu.cpp` 时保留了旧文件 `mtime`，小于目录中此前编译含调试代码版本的 `debayer_cpu.o` 时间戳，增量脚本跳过编译并链接了旧 `.o`，导致相机 provider 启动后在 `SWIspWorker`（`DebayerCpu::process`）发生段错误（生成 native tombstone）。**随后立即回滚手机为 Clean13 原库恢复安全，再改用全新 `DAND_WORK` 跑原版 `setup_workdir.sh` 干净全量编译（`DAND_DIAG` 为 0）后，双摄测试完全恢复正常、0 新增墓碑。** 因此：**任何用于上机或发布的库，一律在全新 `DAND_WORK` 中通过 `setup_workdir.sh` 干净全量构建，切勿在复用过源文件的增量 `.o` 目录里拼库。**
   - **真机双摄元数据与运行时验证结果（2027-01-01 真机实测）**：
     - 后摄静态元数据：`Facing: Back`、`Orientation: 0`、`flash.info.available = true`、`minimumFocusDistance = 14.2857`、`hyperfocalDistance = 0.3333`、`focusDistanceCalibration = APPROXIMATE`、`availableFocalLengths = [3.43]`、`availableApertures = [2.2]`、`physicalSize = [4.2248, 3.1356] mm`；

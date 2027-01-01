@@ -8,11 +8,13 @@ Run on the PC with working adb. Order:
      (--camhal-state PATH or DAND_CAMHAL_STATE; default: next to this script). If it is
      missing the camera layer is skipped with a notice and the base persist layer is
      still rolled back cleanly. Pass --skip-camera to force-skip it.
-  4) base persist layer: persist_device.rollback() restores libwifi-hal.so & sim.rc,
+  4) microSD fstab: remove /vendor/etc/fstab.redroid on p41 ONLY when its content matches our
+     exact managed SD line (preserves user-modified/symlink files; safe with stock #219).
+  5) base persist layer: persist_device.rollback() restores libwifi-hal.so & sim.rc,
      removes the #930 Wi-Fi/BT/vibrator/LiveView/GNSS/lights drop-ins, verifies exact
      pre_lists & protected SHAs, flashes #219 boot with full 64MiB readback and checks
      recovery p2 was never touched.
-  5) optionally boot into Android on #219 (--boot-android).
+  6) optionally boot into Android on #219 (--boot-android).
 
 No serial or personal path is hardcoded: target selection uses DAND_SERIAL or the
 sole online adb device; local artifacts come from --work-dir / DAND_WORK_DIR.
@@ -81,6 +83,9 @@ def main():
                     print(f"[rollback_all] warning reading pre_lists from {pd.STATE_JSON}: {e}", flush=True)
             cam.rollback_known_dropins(pd, t, pre_lists)
             print("[rollback_all] camera layer: applied verified known camera drop-in removal on p41", flush=True)
+
+    sd_fstab_status = cam.remove_managed_sd_fstab(pd, t)
+    print(f"[rollback_all] SD fstab cleanup status: {sd_fstab_status}", flush=True)
 
     pd.rollback()
     print("ROLLBACK_ALL_COMPLETE: p41 restored to pre-#930 snapshot and boot restored to #219 (11f5f65d...)", flush=True)

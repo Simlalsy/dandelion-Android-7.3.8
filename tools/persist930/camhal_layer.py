@@ -274,3 +274,81 @@ def rollback_known_dropins(pd, t, pre_lists=None):
         pd.check(f"CAM_KNOWN_RM_OK {rel}" in out, f"camera file not removed: {rel}")
     print(f"[camhal_layer] known camera drop-ins removed: {len(remove_rels)} files (no install_device manifest on p41)", flush=True)
     return True
+SD_FSTAB_REL = "vendor/etc/fstab.redroid"
+
+
+def sd_fstab_expected_line(host_addr="11240000.mmc"):
+    """Exact fstab line written by tools/microsd/install_sd_fstab.sh."""
+    if not isinstance(host_addr, str) or not re.fullmatch(r"[0-9a-f]{8}\.mmc", host_addr):
+        raise ValueError(f"invalid SD host_addr: {host_addr!r}")
+    if host_addr == "11230000.mmc":
+        raise ValueError("refusing internal eMMC controller 11230000.mmc as SD host_addr")
+    return f"/devices/platform/soc/{host_addr}/mmc_host/mmc1/*/block/mmcblk1 auto vfat defaults voldmanaged=sdcard1:auto,encryptable=userdata"
+
+
+def _sha256_hex(b):
+    import hashlib
+    return hashlib.sha256(b).hexdigest()
+
+
+def remove_managed_sd_fstab(pd, t, host_addr="11240000.mmc"):
+    """On Recovery mounted p41, remove /vendor/etc/fstab.redroid only if it is exactly our managed line.
+
+    Returns one of: "absent", "removed", "preserved_modified", "preserved_nonregular".
+    Never deletes a symlink, non-regular file or a user-modified fstab.redroid.
+    """
+    line = sd_fstab_expected_line(host_addr)  # validates host_addr (incl. eMMC guard) before any I/O
+    sha_no_lf = _sha256_hex(line.encode("utf-8"))
+    sha_with_lf = _sha256_hex((line + "\n").encode("utf-8"))
+
+    read_lines = [
+        'target="$R/' + SD_FSTAB_REL + '"',
+        'if [ ! -e "$target" ] && [ ! -L "$target" ]; then',
+        '  echo "SD_FSTAB_STATE ABSENT"',
+        'elif [ -L "$target" ] || [ ! -f "$target" ]; then',
+        '  echo "SD_FSTAB_STATE NONREG_PRESERVED"',
+        'else',
+        '  s=$(sha256sum "$target"); s=${s%% *}',
+        f'  if [ "$s" = "{sha_no_lf}" ] || [ "$s" = "{sha_with_lf}" ]; then',
+        '    echo "SD_FSTAB_STATE MANAGED_EXACT"',
+        '  else',
+        '    echo "SD_FSTAB_STATE MODIFIED_PRESERVED"',
+        '  fi',
+        'fi',
+    ]
+    out = pd.run_rec_script(t, pd.p41_mount_script("\n".join(read_lines)), timeout=60)
+    pd.check("P41_MOUNT_SESSION_OK" in out, "SD fstab precheck: p41 mount session not confirmed")
+
+    state = None
+    for ln in out.splitlines():
+        if ln.strip().startswith("SD_FSTAB_STATE "):
+            state = ln.strip().split()[-1]
+            break
+    pd.check(state is not None, f"SD fstab precheck missing SD_FSTAB_STATE marker (got: {out!r})")
+
+    if state == "ABSENT":
+        print("[rollback_all] SD fstab: /vendor/etc/fstab.redroid absent, nothing to remove", flush=True)
+        return "absent"
+    if state == "MODIFIED_PRESERVED":
+        print("[rollback_all] SD fstab: /vendor/etc/fstab.redroid differs from managed line; PRESERVED (not deleted)", flush=True)
+        return "preserved_modified"
+    if state == "NONREG_PRESERVED":
+        print("[rollback_all] SD fstab: /vendor/etc/fstab.redroid is non-regular/symlink; PRESERVED (not deleted)", flush=True)
+        return "preserved_nonregular"
+    pd.check(state == "MANAGED_EXACT", f"unexpected SD fstab state: {state!r}")
+
+    del_lines = [
+        "set -e",
+        'target="$R/' + SD_FSTAB_REL + '"',
+        '[ -f "$target" ] && [ ! -L "$target" ] || { echo SD_FSTAB_TYPE_CHANGED; exit 71; }',
+        's=$(sha256sum "$target"); s=${s%% *}',
+        f'if [ "$s" != "{sha_no_lf}" ] && [ "$s" != "{sha_with_lf}" ]; then echo SD_FSTAB_SHA_CHANGED; exit 72; fi',
+        f'rm -f "$target"',
+        f'[ ! -e "$R/{SD_FSTAB_REL}" ] && [ ! -L "$R/{SD_FSTAB_REL}" ] || {{ echo SD_FSTAB_STILL_EXISTS; exit 73; }}',
+        "sync",
+        'echo "SD_FSTAB_REMOVED_OK"',
+    ]
+    out2 = pd.run_rec_script(t, pd.p41_mount_script("\n".join(del_lines)), timeout=60)
+    pd.check("P41_MOUNT_SESSION_OK" in out2 and "SD_FSTAB_REMOVED_OK" in out2, "SD fstab removal not confirmed")
+    print("[rollback_all] SD fstab: removed our exact managed /vendor/etc/fstab.redroid", flush=True)
+    return "removed"

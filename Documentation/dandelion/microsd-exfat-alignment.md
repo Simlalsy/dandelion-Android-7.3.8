@@ -126,3 +126,7 @@ adb shell su 0 rm -f /data/local/tmp/install_sd_fstab.sh
 ### 4.3 回退方法
 
 若需去掉 `vold` 自动挂载（不影响内核手动挂载能力）：在 root shell 执行 `install_sd_fstab.sh --uninstall`（只在该文件内容与本脚本写入的完全相同时才删除），重启一次即可恢复 `vold` 不管理 SD 卡的原始行为。若需回退 `boot` 到上一持久内核，可用刷机前完整备份的 64MiB 镜像经 Recovery 写回 `mmcblk0p33` 并回读校验 SHA。
+
+### 完整回滚时的自动清理
+
+通过 `tools/persist930/rollback_all.py` 完整回滚到原版 `#219` 时，脚本会在相机层清理之后、基础持久层回滚之前自动清理 `/vendor/etc/fstab.redroid`：**仅当文件内容严格等于本安装器写入的那一行时才删除**；若文件被用户修改过或是符号链接/非普通文件，则保留原文件不删除（避免回滚旧内核后 `vold` 仍尝试扫描 SD 卡）。单独卸载仍可执行 `sh install_sd_fstab.sh --uninstall`。

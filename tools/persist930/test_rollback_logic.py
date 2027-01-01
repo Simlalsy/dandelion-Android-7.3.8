@@ -430,5 +430,78 @@ class CamhalRecoveryExecutionMockTest(unittest.TestCase):
             _camhal_for_recovery_tests.rollback_known_dropins(fake2, object(), None)
 
 
+class SdFstabRollbackTest(unittest.TestCase):
+    def test_expected_line_matches_install_script_and_emmc_guard(self):
+        line = _camhal_for_recovery_tests.sd_fstab_expected_line()
+        self.assertEqual(
+            line,
+            "/devices/platform/soc/11240000.mmc/mmc_host/mmc1/*/block/mmcblk1 auto vfat defaults voldmanaged=sdcard1:auto,encryptable=userdata",
+        )
+        with self.assertRaises(ValueError):
+            _camhal_for_recovery_tests.sd_fstab_expected_line("11230000.mmc")
+
+    def _fake(self, outputs):
+        FakePd = CamhalRecoveryExecutionMockTest._FakePd
+        return FakePd(outputs)
+
+    def test_absent_zero_write_scripts(self):
+        fake = self._fake(["P41_MOUNT_SESSION_OK\nSD_FSTAB_STATE ABSENT\n"])
+        st = _camhal_for_recovery_tests.remove_managed_sd_fstab(fake, object())
+        self.assertEqual(st, "absent")
+        self.assertEqual(len(fake.bodies), 1)
+        self.assertNotIn("rm -f", fake.bodies[0])
+
+    def test_modified_file_preserved_no_write_scripts(self):
+        fake = self._fake(["P41_MOUNT_SESSION_OK\nSD_FSTAB_STATE MODIFIED_PRESERVED\n"])
+        st = _camhal_for_recovery_tests.remove_managed_sd_fstab(fake, object())
+        self.assertEqual(st, "preserved_modified")
+        self.assertEqual(len(fake.bodies), 1)
+        self.assertNotIn("rm -f", fake.bodies[0])
+
+    def test_symlink_nonregular_preserved_no_write_scripts(self):
+        fake = self._fake(["P41_MOUNT_SESSION_OK\nSD_FSTAB_STATE NONREG_PRESERVED\n"])
+        st = _camhal_for_recovery_tests.remove_managed_sd_fstab(fake, object())
+        self.assertEqual(st, "preserved_nonregular")
+        self.assertEqual(len(fake.bodies), 1)
+        self.assertNotIn("rm -f", fake.bodies[0])
+
+    def test_exact_managed_removed_and_verified(self):
+        fake = self._fake([
+            "P41_MOUNT_SESSION_OK\nSD_FSTAB_STATE MANAGED_EXACT\n",
+            "P41_MOUNT_SESSION_OK\nSD_FSTAB_REMOVED_OK\n",
+        ])
+        st = _camhal_for_recovery_tests.remove_managed_sd_fstab(fake, object())
+        self.assertEqual(st, "removed")
+        self.assertEqual(len(fake.bodies), 2)
+        self.assertIn('rm -f "$target"', fake.bodies[1])
+        self.assertIn(SD_TARGET_LITERAL, fake.bodies[1])
+        self.assertIn("sha256sum", fake.bodies[1], "must re-verify sha before rm")
+
+    def test_missing_remove_confirmation_fails_closed(self):
+        fake = self._fake([
+            "P41_MOUNT_SESSION_OK\nSD_FSTAB_STATE MANAGED_EXACT\n",
+            "P41_MOUNT_SESSION_OK\n",  # missing SD_FSTAB_REMOVED_OK
+        ])
+        with self.assertRaises(RuntimeError):
+            _camhal_for_recovery_tests.remove_managed_sd_fstab(fake, object())
+
+    def test_eMMC_host_addr_rejected_before_any_rec_script(self):
+        fake = self._fake([])
+        with self.assertRaises(ValueError):
+            _camhal_for_recovery_tests.remove_managed_sd_fstab(fake, object(), host_addr="11230000.mmc")
+        self.assertEqual(len(fake.bodies), 0)
+
+    def test_rollback_all_calls_sd_fstab_before_base_pd_rollback(self):
+        import ast
+        ra = Path(__file__).resolve().parent / "rollback_all.py"
+        src = ra.read_text(encoding="utf-8")
+        self.assertIn("cam.remove_managed_sd_fstab(pd, t)", src)
+        self.assertLess(src.index("cam.remove_managed_sd_fstab(pd, t)"), src.index("\n    pd.rollback()"))
+        ast.parse(src)
+
+
+SD_TARGET_LITERAL = "vendor/etc/fstab.redroid"
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

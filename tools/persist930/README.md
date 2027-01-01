@@ -121,4 +121,9 @@ python -m py_compile adb_session.py camhal_layer.py persist_device.py rollback_a
 python test_rollback_logic.py -v
 ```
 
-当前测试结果（真机整理环境最新实测）：**11 tests, OK**（Windows 与 WSL 均通过）。覆盖：基础清单共 38 个目标文件（25 个基础 drop-in + 6 个固定特殊文件 + 7 个 `.ko`），无重复、无任何 IR/consumerir 条目；模拟安装并回滚后 5 个目录列表与持久化的 `pre_lists` 完全一致，受保护文件与 `libwifi-hal.so`/`sim.rc` 恢复；旧版 IR 残留场景按预期失败、清理 4 文件后通过；相机层回滚顺序测试（证明不先回滚相机层时因 `gc5035.ko` 残留导致 `vendor/lib/modules-930` `rmdir` 非空失败；验证新顺序 manifest 回滚与已知 drop-in 回滚先于基础层回滚时 100% 还原列表；manifest 路径穿越拒绝）；以及 Recovery `p41` 执行函数（`rollback_from_p41_manifest` / `rollback_known_dropins`）的 mock `pd` 执行测试 5 项：无 manifest 单次读取后回退 `False`、有 manifest 时按挂载包装恢复/删除/归档、路径穿越在发出第二条写脚本前即抛错拦截、缺失 `P41_MOUNT_SESSION_OK` 挂载会话确认或 `CAM_KNOWN_DONE` 标记时 fail-closed 抛 `RuntimeError`、已知 drop-in 回滚尊重 `PRE_LIB64` 且不触碰基础层 `zz930hal-prep.sh`）。相机安装/回滚脚本本体另有真 `sh` 沙箱测试 `userspace/hal/camera/test_install_device_sandbox.py`（4 tests，Linux/WSL 下执行）。测试临时目录建在工具目录内并自动清除；未连接手机、未写设备。
+当前测试结果（真机整理环境最新实测）：**19 tests, OK**（Windows 与 WSL 均通过）。覆盖：基础清单共 38 个目标文件（25 个基础 drop-in + 6 个固定特殊文件 + 7 个 `.ko`），无重复、无任何 IR/consumerir 条目；模拟安装并回滚后 5 个目录列表与持久化的 `pre_lists` 完全一致，受保护文件与 `libwifi-hal.so`/`sim.rc` 恢复；旧版 IR 残留场景按预期失败、清理 4 文件后通过；相机层回滚顺序测试（证明不先回滚相机层时因 `gc5035.ko` 残留导致 `vendor/lib/modules-930` `rmdir` 非空失败；验证新顺序 manifest 回滚与已知 drop-in 回滚先于基础层回滚时 100% 还原列表；manifest 路径穿越拒绝）；以及 Recovery `p41` 执行函数（`rollback_from_p41_manifest` / `rollback_known_dropins`）的 mock `pd` 执行测试 5 项：无 manifest 单次读取后回退 `False`、有 manifest 时按挂载包装恢复/删除/归档、路径穿越在发出第二条写脚本前即抛错拦截、缺失 `P41_MOUNT_SESSION_OK` 挂载会话确认或 `CAM_KNOWN_DONE` 标记时 fail-closed 抛 `RuntimeError`、已知 drop-in 回滚尊重 `PRE_LIB64` 且不触碰基础层 `zz930hal-prep.sh`）。相机安装/回滚脚本本体另有真 `sh` 沙箱测试 `userspace/hal/camera/test_install_device_sandbox.py`（19 tests，Linux/WSL 下执行）。测试临时目录建在工具目录内并自动清除；未连接手机、未写设备。
+
+SD 卡 `fstab.redroid` 回滚清理测试：
+
+- `test_rollback_logic.py` 中的 `SdFstabRollbackTest`（模拟传输层，验证 eMMC 地址保护、用户修改/符号链接零写脚本保护、TOCTOU 复核、fail-closed 与在 `pd.rollback()` 前执行顺序）；
+- `python3 test_sd_fstab_rollback_sandbox.py`（Linux/WSL 真 `/bin/sh` 沙箱对临时 `$R` 目录实际执行生成的 shell，覆盖 7 种真实文件场景；无 `sh` 的系统自动跳过）。

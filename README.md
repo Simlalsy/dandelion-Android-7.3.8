@@ -213,6 +213,8 @@ python3 tools/healthcheck_930.py --json
 
 ## 8. 部署、持久化与回滚
 
+> 说明：完整回滚顺序为“卸载 LiveView → 相机层回滚（支持 `install_device.sh` manifest 或已知 drop-in 快照，并清理外置 SD 卡自动挂载 fstab——仅当 `/vendor/etc/fstab.redroid` 内容与我们写入的行严格一致时移除，用户修改过或符号链接一律保留）→ 基础持久层回滚（恢复 `#219` `boot` 64MiB 全量回读校验）”。
+
 > **警告**：`tools/persist930/` 脚本会直接修改设备 `/vendor`（位于 userdata 分区 `mmcblk0p41` 上的 Redroid 根文件系统）和 `boot` 分区。务必先完整阅读脚本头部与 `Documentation/dandelion/alignment-930-overview.md` 的升级/回滚前置条件。
 
 - **安装**：将本仓库构建出的模块、用户自行准备的固件、以及 `userspace/hal/` 中编译出的 HAL 二进制与源码整理到工作目录后，使用 `tools/persist930/` 中的部署脚本执行原子写入与 SHA-256 核对。

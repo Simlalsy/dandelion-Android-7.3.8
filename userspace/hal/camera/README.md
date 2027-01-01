@@ -140,14 +140,18 @@ setprop ctl.start vendor.camera-provider-2-4
 部署与运行说明：
 - `dandelion-camera.rc` 已在 `on post-fs-data` 中设置 `/dev/media0`、`/dev/video*`、`/dev/v4l-subdev0..3`（双摄启用时前摄模块同步加载后会出现 `v4l-subdev0..5`，由加载脚本和 `zz930hal-prep.sh` 一并设为 `0:1047` `0660`）和 `/dev/dma_heap/*` 权限；并在 `on post-fs-data` **首行**同步执行 `exec - root root -- /vendor/bin/zz930-gc5035-load.sh`（仅当内核为 `7.3.8-userxd+ #930` 且 `/vendor/lib/modules-930/gc5035.ko` 存在时 `insmod`）。**为什么必须在 `post-fs-data` 同步加载 `gc5035.ko`？** `seninf` 的异步 notifier 会等 DT 中所有带 endpoint 的传感器都绑定完成才创建 `/dev/v4l-subdev*` 节点；若 `gc5035` 在相机 provider 启动后才加载，provider 启动时后摄子设备节点尚未生成，会枚举到 0 个摄像头。必须在 `class_start hal` 之前同步 `insmod` 完成绑定。
 - 手电筒需要 `/sys/class/leds/sy7803:torch/brightness` 对相机服务可写：`tools/persist930/persist_files/zz930hal-prep.sh` 将其设为 `chown 0:1047`、`chmod 0660`；同一脚本开机 `post-fs-data` 阶段对 `/dev/v4l-subdev*` 统一执行 `chown 0:1047` + `chmod 0660`（覆盖 VCM 新增的 `v4l-subdev3`），并对背光节点设为 `0:1000` `0664`。
-- 本目录附带设备端一键原子安装与回滚脚本 **`install_device.sh`**（在手机上以 root 运行；自动把旧文件备份到 `/data/local/tmp/cam_vendor_backup`、经 `.new.$$` 临时文件原子替换、设置正确属主权限并安全重启 provider）：
+- 本目录附带设备端一键原子安装与回滚脚本 **`install_device.sh`**（在手机上以 root 运行；自动把首次安装前的原始文件备份到持久私有目录 **`/data/vendor/cam930_backup`**（`0700`，跨重启且不受 `/data/local/tmp` 临时清理影响），并在 `manifest.tsv` 中记录每个受管文件在首次安装前**是否存在**：重复 `install` 升级不会覆盖原始基线；`rollback` 对安装前存在的文件恢复原备份并校验 SHA-256，对本次新引入的文件（如 `dandelion-camera.rc`、`camera.redroid.so`、`gc5035.yaml` 等）彻底删除，最后归档备份目录防止二次误回滚。全程经 `.new.$$` 临时文件原子替换并安全重启 provider，绝不手动 `kill` provider）：
+  - 若相机是通过手工部署或旧版脚本写入的（手机 `/data/vendor/cam930_backup` 不存在），`install_device.sh rollback` 会明确拒绝半回滚并退出；请使用 PC 端 `tools/persist930/rollback_all.py`（已升级为在 Recovery 挂载 `p41` 时先自动回滚相机层，再做基础持久层回滚和 `#219` boot 恢复），保证不会因 `vendor/lib/modules-930` 里残留 `gc5035.ko` 或 `vendor/etc/init` 里残留 `dandelion-camera.rc` 而在基础层回滚中途报错退出。
 
 ```bash
 # 在 PC 上把编译产物与本目录配置、rc、prep 脚本放到暂存目录后 push 到手机 /data/local/tmp/cam_stage，
 # 保持 install_device.sh 注释里列出的目录层级，然后在手机 root shell 执行：
 sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage           # 安装
-sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollback  # 回滚到安装前备份
+sh /data/local/tmp/cam_stage/install_device.sh /data/local/tmp/cam_stage rollback  # 精确回到首次安装前的 /vendor 状态
 ```
+
+  - 离线沙箱测试 `test_install_device_sandbox.py`（Linux / WSL 下运行 `python3 test_install_device_sandbox.py`）会用真实 `sh` 在临时假根目录中执行 `install_device.sh` 本体，验证首次安装 → 升级重装 → 回滚完全还原目录与文件、已存在的 `gc5035.yaml`/加载脚本/`.ko` 被正确恢复而不被误删、二次回滚安全拒绝。
+
 - `hi1337.yaml` 由 libcamera 软件 ISP 按传感器型号 `hi1337` 自动从 `/vendor/etc/libcamera/ipa/simple/hi1337.yaml` 加载。
 
 ## 5. 配套内核要求（必须与本分支内核配套）

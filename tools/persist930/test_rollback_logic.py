@@ -195,5 +195,121 @@ class RollbackLogicTest(unittest.TestCase):
                 self.assertFalse((root / rel).exists(), rel)
 
 
+import camhal_layer as cam  # noqa: E402
+
+
+def apply_camera_dropins_to_fake_tree(root: Path):
+    """Simulate what install_device.sh / manual camera install places into /vendor."""
+    mapping = {
+        "vendor/lib64/libcamera-base.so": b"cam-base",
+        "vendor/lib64/libcamera.so": b"cam-core",
+        "vendor/lib64/libcamera/ipa/ipa_soft_simple.so": b"cam-ipa",
+        "vendor/lib64/hw/camera.redroid.so": b"cam-hal",
+        "vendor/etc/libcamera/configuration.yaml": b"cfg",
+        "vendor/etc/libcamera/camera_hal.yaml": b"halcfg",
+        "vendor/etc/libcamera/ipa/simple/hi1337.yaml": b"hi",
+        "vendor/etc/libcamera/ipa/simple/gc5035.yaml": b"gc",
+        "vendor/etc/init/dandelion-camera.rc": b"rc",
+        "vendor/bin/zz930-gc5035-load.sh": b"load",
+        "vendor/lib/modules-930/gc5035.ko": b"gcko",
+        "vendor/bin/zz930hal-prep.sh": b"cam-overwritten-prep",
+    }
+    for rel, data in mapping.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+
+
+def base_persist_rollback_with_tree(root: Path, state: dict):
+    """Faithful model of persist_device.rollback() file/dir operations on fake vendor tree."""
+    (root / pd.LIBWIFI_REL).write_bytes(b"orig-libwifi-hal")
+    if (root / pd.SIM_BAK_REL).exists():
+        os.replace(root / pd.SIM_BAK_REL, root / pd.SIM_RC_REL)
+    for rel in pd.ALL_NEW_FILES:
+        p = root / rel
+        if p.exists():
+            p.unlink()
+    for d in pd.RMDIR_ORDER:
+        p = root / d
+        if p.exists():
+            p.rmdir()  # raises OSError if non-empty (e.g. gc5035.ko left behind)
+    for rel, want in state["prot_shas"].items():
+        assert sha((root / rel).read_bytes()) == want, f"protected SHA changed: {rel}"
+    post = snapshot(root)
+    diffs = {}
+    for k, want in state["pre_lists"].items():
+        if sorted(post.get(k, [])) != sorted(want):
+            diffs[k] = sorted(set(post.get(k, [])) ^ set(want))
+    return diffs, post
+
+
+class CameraLayerRollbackOrderTest(unittest.TestCase):
+    def _build_combined_tree(self, td: Path):
+        root = Path(td) / "vendor_root"
+        base_tree(root)
+        pre_lists = snapshot(root)
+        prot_shas = {rel: sha((root / rel).read_bytes()) for rel in pd.PROTECTED_EXISTING}
+        apply_manifest(root)  # base persist apply
+        apply_camera_dropins_to_fake_tree(root)
+        state = {"prot_shas": prot_shas, "pre_lists": pre_lists}
+        return root, state
+
+    def test_old_order_without_camera_layer_fails_midway(self):
+        with tempfile.TemporaryDirectory(dir=str(SCRIPT_DIR), prefix="_selftest_cam_order_old_") as td:
+            root, state = self._build_combined_tree(td)
+            with self.assertRaises(OSError):
+                base_persist_rollback_with_tree(root, state)
+            self.assertTrue((root / "vendor/etc/init/dandelion-camera.rc").exists())
+
+    def test_new_order_manifest_plan_restores_and_removes_before_base(self):
+        with tempfile.TemporaryDirectory(dir=str(SCRIPT_DIR), prefix="_selftest_cam_order_new_") as td:
+            root, state = self._build_combined_tree(td)
+            # Real-format 5-field manifest: all camera-only files were absent pre-install (flag 0),
+            # base-owned zz930hal-prep.sh existed pre-install (flag 1 with 64-hex sha).
+            m_lines = ["1\t0:0\t0755\t" + "a" * 64 + "\tvendor/bin/zz930hal-prep.sh"]
+            for rel in cam.CAMERA_ONLY_REMOVE:
+                m_lines.append(f"0\t0:0\t0644\t-\t{rel}")
+            m_lines.append("0\t0:0\t0644\t-\tvendor/lib64/libcamera.so")
+            m_lines.append("0\t0:0\t0644\t-\tvendor/lib64/libcamera-base.so")
+            restore_entries, remove_rels = cam.plan_from_manifest_text("\n".join(m_lines))
+            (root / "vendor/bin/zz930hal-prep.sh").write_bytes(b"dropin:vendor/bin/zz930hal-prep.sh")
+            for rel in remove_rels:
+                (root / rel).unlink(missing_ok=True)
+            for d in cam.CAMERA_RMDIR_DIRS:
+                p = root / d
+                if p.is_dir():
+                    p.rmdir()
+            self.assertEqual(len(restore_entries), 1)
+            diffs, post = base_persist_rollback_with_tree(root, state)
+            self.assertEqual(diffs, {})
+            self.assertEqual(post, state["pre_lists"])
+            for rel in pd.ALL_NEW_FILES:
+                self.assertFalse((root / rel).exists(), rel)
+
+    def test_known_dropin_fallback_removes_camera_files_and_rejects_traversal(self):
+        with tempfile.TemporaryDirectory(dir=str(SCRIPT_DIR), prefix="_selftest_cam_known_") as td:
+            root, state = self._build_combined_tree(td)
+            removes, rmdirs = cam.plan_known_dropins(state["pre_lists"])
+            self.assertIn("vendor/lib64/libcamera.so", removes)
+            self.assertIn("vendor/lib64/libcamera-base.so", removes)
+            self.assertNotIn("vendor/bin/zz930hal-prep.sh", removes)
+            for rel in removes:
+                (root / rel).unlink(missing_ok=True)
+            (root / "vendor/bin/zz930hal-prep.sh").write_bytes(b"dropin:vendor/bin/zz930hal-prep.sh")
+            for d in rmdirs:
+                p = root / d
+                if p.is_dir():
+                    p.rmdir()
+            diffs, post = base_persist_rollback_with_tree(root, state)
+            self.assertEqual(diffs, {})
+            self.assertEqual(post, state["pre_lists"])
+
+        bad1 = "1\t0:0\t0644\t\t../../etc/passwd"
+        with self.assertRaises(RuntimeError):
+            cam.plan_from_manifest_text(bad1)
+        with self.assertRaises(RuntimeError):
+            cam.plan_from_manifest_text("1\t0:0\t0644\t\tsystem/bin/sh")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

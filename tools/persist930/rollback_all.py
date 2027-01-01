@@ -18,6 +18,8 @@ No serial or personal path is hardcoded: target selection uses DAND_SERIAL or th
 sole online adb device; local artifacts come from --work-dir / DAND_WORK_DIR.
 """
 import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -55,15 +57,30 @@ def main():
     pd.rec_precheck(t)
 
     if args.skip_camera:
-        print("[rollback_all] camera layer: skipped by --skip-camera; continuing with base persist rollback", flush=True)
+        print("[rollback_all] camera layer: skipped by --skip-camera (WARNING: leftover camera files in vendor/etc/init or vendor/lib/modules-930 will fail base rollback checks)", flush=True)
     else:
         cam_state = cam.resolve_state(args.camhal_state, default_dir=SCRIPT_DIR)
+        explicit_state = args.camhal_state or os.environ.get("DAND_CAMHAL_STATE")
+        use_legacy_snapshot = False
         if cam_state.is_file():
-            print(f"[rollback_all] camera layer: using state snapshot {cam_state}", flush=True)
+            if explicit_state:
+                use_legacy_snapshot = True
+            elif cam_state.parent.resolve() == SCRIPT_DIR.resolve() and not args.work_dir and not os.environ.get("DAND_WORK_DIR"):
+                use_legacy_snapshot = True
+        if use_legacy_snapshot:
+            print(f"[rollback_all] camera layer: using legacy state snapshot {cam_state}", flush=True)
             cam.rollback(pd, t, cam_state)
+        elif cam.rollback_from_p41_manifest(pd, t):
+            print("[rollback_all] camera layer: rolled back from on-device install_device.sh manifest on p41", flush=True)
         else:
-            print(f"[rollback_all] camera layer: no camera state snapshot at {cam_state}; "
-                  "skipping camera drop-in (managed separately) and continuing with base persist rollback", flush=True)
+            pre_lists = None
+            if pd.STATE_JSON and pd.STATE_JSON.exists():
+                try:
+                    pre_lists = json.loads(pd.STATE_JSON.read_text(encoding="utf-8")).get("pre_lists")
+                except Exception as e:
+                    print(f"[rollback_all] warning reading pre_lists from {pd.STATE_JSON}: {e}", flush=True)
+            cam.rollback_known_dropins(pd, t, pre_lists)
+            print("[rollback_all] camera layer: applied verified known camera drop-in removal on p41", flush=True)
 
     pd.rollback()
     print("ROLLBACK_ALL_COMPLETE: p41 restored to pre-#930 snapshot and boot restored to #219 (11f5f65d...)", flush=True)

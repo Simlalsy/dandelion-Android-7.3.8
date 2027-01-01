@@ -161,3 +161,24 @@ Decision: switch default to `threads: 8` for smoother preview (especially third-
 that keep a 13MP JPEG stream configured, forcing full-resolution soft debayer per frame). CPU use
 rises but still leaves ~3.5 of 8 cores free; thermal management continues via the Thermal HAL.
 The updated `configuration.yaml` SHA-256 is recorded in the camera README.
+
+
+### CPU saturation and uClamp/cgroup-v2 cpu-controller investigation (2027-01-02)
+
+With `threads: 8`, a live Open Camera preview (rear camera 640×480 preview + 13MP MJPEG stream,
+backlight 1, screen awake) shows the whole system nearly saturated: toybox `top` reports
+`800%cpu 468%user 12%nice 168%sys 106%idle 41%irq 6%sirq`; per-process: camera provider 473%,
+SurfaceFlinger 35%, Open Camera 29%, vncserver 18%, HWC 6%, cameraserver 6%. Total busy ≈694% of
+800% (≈87% utilization), leaving only ~1.3 cores idle. The 8.4 fps Open Camera preview is therefore
+limited by aggregate CPU (8 DebayerCpu threads + system/display), not by an unexploited core count;
+further improvement requires algorithmic reduction (avoid full-res debayer for preview-only frames
+when a 13MP still stream is merely configured) or a working GPU debayer path.
+
+uClamp/cgroup-v2 investigation: `/system/etc/task_profiles.json` defines `UClampMin`, `UClampMax`
+and `UClampLatencySensitive` attributes, but the performance profiles (`HighPerformance`,
+`MaxPerformance`, etc.) use `JoinCgroup` on the legacy v1 `cpu` controller. `/sys/fs/cgroup/cgroup.subtree_control`
+contains only `cpuset`; runtime `echo +cpu > /sys/fs/cgroup/cgroup.subtree_control` fails (rc=1),
+and `cpu.uclamp.min` is absent from root and `uid_*` cgroups. Enabling the cpu controller at boot
+would require changing the init cgroup descriptor (`cgroups.json`) before Android starts, which is a
+boot-risk change; it was not made. Vendor task_profiles therefore remain cpuset-only (`CpuSetCpus`
+SetAttribute) plus TimerSlack/empty performance actions.

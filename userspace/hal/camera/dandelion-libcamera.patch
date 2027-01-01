@@ -242,7 +242,7 @@ index 14ceb3b..60aa4f2 100644
  	requestTemplate->addEntry(ANDROID_CONTROL_AF_TRIGGER, afTrigger);
  
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index c8aaaac..d6082a3 100644
+index c8aaaac..01d7ab6 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
 @@ -607,6 +607,13 @@ void CameraDevice::stop()
@@ -269,7 +269,35 @@ index c8aaaac..d6082a3 100644
  		if (!fd.isValid()) {
  			LOG(HAL, Fatal) << "No valid fd";
  			return nullptr;
-@@ -1073,6 +1081,29 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+@@ -1050,12 +1058,21 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 	if (camera_->controls().count(&controls::BurstCapture))
+ 		controls.set(controls::BurstCapture, still && stillOutput);
+ 	camera_metadata_ro_entry_t entry;
+-	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
+-		const int32_t *data = entry.data.i32;
+-		Rectangle cropRegion{ data[0], data[1],
+-				      static_cast<unsigned int>(data[2]),
+-				      static_cast<unsigned int>(data[3]) };
+-		controls.set(controls::ScalerCrop, cropRegion);
++	if (camera_->controls().count(&controls::ScalerCrop)) {
++		Rectangle cropRegion;
++		if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry) && entry.count == 4) {
++			const int32_t *data = entry.data.i32;
++			cropRegion = Rectangle{ data[0], data[1],
++					       static_cast<unsigned int>(data[2]),
++					       static_cast<unsigned int>(data[3]) };
++		} else {
++			/* Camera2 default for omitted SCALER_CROP_REGION is the full active array. */
++			const auto areas = camera_->properties().get(properties::PixelArrayActiveAreas);
++			if (areas && !areas->empty())
++				cropRegion = (*areas)[0];
++		}
++		if (!cropRegion.isNull())
++			controls.set(controls::ScalerCrop, cropRegion);
+ 	}
+ 
+ 	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry) &&
+@@ -1073,6 +1090,29 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
  		controls.set(controls::draft::FaceDetectMode, data[0]);
  	}
  
@@ -299,7 +327,7 @@ index c8aaaac..d6082a3 100644
  	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
  		const int32_t data = *entry.data.i32;
  		int32_t testPatternMode = controls::draft::TestPatternModeOff;
-@@ -1751,7 +1782,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1751,7 +1791,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
  	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
  
@@ -312,7 +340,7 @@ index c8aaaac..d6082a3 100644
  	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
  
  	value = ANDROID_CONTROL_AF_MODE_OFF;
-@@ -1799,6 +1834,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1799,6 +1843,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  	float focal_length = capabilities_.focalLength();
  	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
  
@@ -322,7 +350,7 @@ index c8aaaac..d6082a3 100644
  	value = ANDROID_LENS_STATE_STATIONARY;
  	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
  
-@@ -1850,6 +1888,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1850,6 +1897,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  		resultMetadata->addEntry(ANDROID_SENSOR_FRAME_DURATION,
  					 *frameDuration * 1000);
  
@@ -962,7 +990,7 @@ index dff7a6f..601303f 100644
  
  } /* namespace ipa::soft::algorithms */
 diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
-index f5a7c50..cd08254 100644
+index f5a7c50..0a4d4eb 100644
 --- a/src/libcamera/pipeline/simple/simple.cpp
 +++ b/src/libcamera/pipeline/simple/simple.cpp
 @@ -1,3 +1,4 @@
@@ -970,7 +998,12 @@ index f5a7c50..cd08254 100644
  /* SPDX-License-Identifier: LGPL-2.1-or-later */
  /*
   * Copyright (C) 2020, Laurent Pinchart
-@@ -36,6 +37,7 @@
+@@ -32,10 +33,12 @@
+ #include <libcamera/control_ids.h>
+ #include <libcamera/geometry.h>
+ #include <libcamera/pixel_format.h>
++#include <libcamera/property_ids.h>
+ #include <libcamera/stream.h>
  
  #include "libcamera/internal/camera.h"
  #include "libcamera/internal/camera_manager.h"
@@ -978,7 +1011,7 @@ index f5a7c50..cd08254 100644
  #include "libcamera/internal/camera_sensor.h"
  #include "libcamera/internal/camera_sensor_properties.h"
  #include "libcamera/internal/converter.h"
-@@ -357,6 +359,7 @@ public:
+@@ -357,6 +360,7 @@ public:
  	 */
  	std::list<Entity> entities_;
  	std::unique_ptr<CameraSensor> sensor_;
@@ -986,7 +1019,7 @@ index f5a7c50..cd08254 100644
  	V4L2VideoDevice *video_;
  	V4L2Subdevice *frameStartEmitter_;
  
-@@ -955,6 +958,10 @@ void SimpleCameraData::updateFrameDurationLimits()
+@@ -955,6 +959,10 @@ void SimpleCameraData::updateFrameDurationLimits()
  			<< maxDuration << " us";
  	}
  
@@ -997,7 +1030,18 @@ index f5a7c50..cd08254 100644
  	controlInfo_ = ControlInfoMap(std::move(ctrlMap), controls::controls);
  }
  
-@@ -1103,10 +1110,29 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+@@ -971,7 +979,9 @@ void SimpleCameraData::updateScalerCrop(const Size &captureSize)
+ 	if (!swIsp_ || !swIsp_->canCrop() || sensor_->sensorInfo(&sensorInfo))
+ 		return;
+ 
+-	sensorCrop_ = sensorInfo.analogCrop;
++	auto activeAreas = properties_.get(properties::PixelArrayActiveAreas);
++	sensorCrop_ = (activeAreas && !activeAreas->empty()) ? (*activeAreas)[0]
++				     : sensorInfo.analogCrop;
+ 	scalerCrop_ = sensorCrop_;
+ 	captureSize_ = captureSize;
+ 
+@@ -1103,10 +1113,29 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
  			 * already here.
  			 */
  			const ControlList actual = delayedCtrls_->get(buffer->metadata().sequence);
@@ -1031,7 +1075,16 @@ index f5a7c50..cd08254 100644
  			swIsp_->queueBuffers(request->sequence(), buffer,
  					     conversionQueue_.front().outputs,
  					     zoomCrop(conversionQueue_.front().request), exposure, gainCode);
-@@ -1896,6 +1922,14 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+@@ -1783,6 +1812,8 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	inputCfg.pixelFormat = videoFormat.toPixelFormat();
+ 	inputCfg.size = pipeConfig->captureSize;
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
++	/* Keep ScalerCrop -> input conversion denominator equal to the ISP input size. */
++	data->captureSize_ = inputCfg.size;
+ 	inputCfg.bufferCount = kNumInternalBuffers;
+ 
+ 	if (data->converter_) {
+@@ -1896,6 +1927,14 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
  void SimplePipelineHandler::stopDevice(Camera *camera)
  {
  	SimpleCameraData *data = cameraData(camera);
@@ -1046,7 +1099,7 @@ index f5a7c50..cd08254 100644
  	V4L2VideoDevice *video = data->video_;
  	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
  
-@@ -1928,6 +1962,29 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+@@ -1928,6 +1967,29 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
  	SimpleCameraData *data = cameraData(camera);
  	int ret;
  
@@ -1094,10 +1147,224 @@ index 2804315..4338c82 100644
  			.unitCellSize = { 3000, 3000 },
  			.testPatternModes =  {
 diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
-index fd41b56..b8c39af 100644
+index fd41b56..f9bfd30 100644
 --- a/src/libcamera/software_isp/debayer_cpu.cpp
 +++ b/src/libcamera/software_isp/debayer_cpu.cpp
-@@ -1278,6 +1278,9 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+@@ -29,6 +29,9 @@
+ #include "libcamera/internal/global_configuration.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
+ 
++#include <cmath>
++#include <libyuv/scale.h>
++
+ #include "mtisp.h"
+ 
+ namespace libcamera {
+@@ -45,6 +48,7 @@ public:
+ 			 bool enableInputMemcpy);
+ 
+ 	void configure(unsigned int yStart, unsigned int yEnd);
++	void setFrameRange(unsigned int yStart, unsigned int yEnd, unsigned int lineLength);
+ 	void process(uint32_t frame, const uint8_t *src, uint8_t *dst, uint8_t *dstUV);
+ 
+ private:
+@@ -65,6 +69,7 @@ private:
+ 	unsigned int yStart_;
+ 	unsigned int yEnd_;
+ 	unsigned int lineBufferLength_;
++	unsigned int lineLength_ = 0;
+ 	unsigned int lineBufferPadding_;
+ 	unsigned int lineBufferIndex_;
+ 	unsigned int inputPadding_;
+@@ -753,12 +758,41 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	 */
+ 	params_.gamma = 1.0;
+ 
+-	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
+-		    ~(inputConfig_.patternSize.width - 1);
+-	window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
+-		    ~(inputConfig_.patternSize.height - 1);
+-	window_.width = outputCfg.size.width;
+-	window_.height = outputCfg.size.height;
++	inputSize_ = inputCfg.size;
++	outputSize_ = outputCfg.size;
++	const bool scaleReady = yuvOutput_ && !swapUV_;
++	maxLineWidth_ = std::max(inputSize_.width, outputSize_.width);
++	renderStride_ = outputConfig_.stride;
++
++	centerWindow_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
++			  ~(inputConfig_.patternSize.width - 1);
++	centerWindow_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
++			  ~(inputConfig_.patternSize.height - 1);
++	centerWindow_.width = outputCfg.size.width;
++	centerWindow_.height = outputCfg.size.height;
++
++	static constexpr float kMaxCropScale = 1.05f;
++	float scale = std::min(static_cast<float>(inputSize_.width) / outputSize_.width,
++			       static_cast<float>(inputSize_.height) / outputSize_.height);
++	if (scaleReady && scale > kMaxCropScale) {
++		unsigned int w = std::min(inputSize_.width,
++					  static_cast<unsigned int>(std::lround(outputSize_.width * scale))) & ~3U;
++		unsigned int h = std::min(inputSize_.height,
++					  static_cast<unsigned int>(std::lround(outputSize_.height * scale))) & ~3U;
++		w = std::max(w, 4U);
++		h = std::max(h, 4U);
++		defaultWindow_ = Rectangle(static_cast<int>((inputSize_.width - w) / 2) & ~3,
++					   static_cast<int>((inputSize_.height - h) / 2) & ~3,
++					   w, h);
++	} else {
++		defaultWindow_ = centerWindow_;
++	}
++	window_ = defaultWindow_;
++
++	if (scaleReady)
++		bounceNv12_.resize(static_cast<size_t>(inputSize_.width) * inputSize_.height * 3 / 2);
++	else
++		bounceNv12_.clear();
+ 
+ 	/*
+ 	 * Set the stats window to the whole processed window. Its coordinates are
+@@ -791,6 +825,7 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ {
+ 	Debayer::DebayerInputConfig &inputConfig = debayer_->inputConfig_;
++	unsigned int bufW = debayer_->maxLineWidth_;
+ 
+ 	yStart_ = yStart;
+ 	yEnd_ = yEnd;
+@@ -798,7 +833,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 	/* pad with patternSize.Width on both left and right side */
+ 	inputPadding_ = inputConfig.patternSize.width * inputConfig.bpp / 8;
+ 	lineBufferPadding_ = inputPadding_;
+-	lineBufferLength_ = debayer_->window_.width * inputConfig.bpp / 8 +
++	lineBufferLength_ = bufW * inputConfig.bpp / 8 +
+ 			    2 * lineBufferPadding_;
+ 
+ 	/*
+@@ -807,9 +842,10 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 	 */
+ 	if (debayer_->unpackMtisp_) {
+ 		lineBufferPadding_ = inputConfig.patternSize.width * sizeof(uint16_t);
+-		lineBufferLength_ = debayer_->window_.width * sizeof(uint16_t) +
++		lineBufferLength_ = bufW * sizeof(uint16_t) +
+ 				    2 * lineBufferPadding_;
+ 	}
++	lineLength_ = lineBufferLength_;
+ 
+ 	copyInput_ = enableInputMemcpy_ || debayer_->unpackMtisp_;
+ 
+@@ -824,7 +860,7 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 				   : 0);
+ 
+ 	for (std::vector<uint8_t> &line : rgbLines_)
+-		line.resize(debayer_->yuvOutput_ ? debayer_->window_.width * 4 : 0);
++		line.resize(debayer_->yuvOutput_ ? bufW * 4 : 0);
+ 
+ 	if (copyInput_) {
+ 		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
+@@ -832,6 +868,14 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 	}
+ }
+ 
++void DebayerCpuThread::setFrameRange(unsigned int yStart, unsigned int yEnd,
++				   unsigned int lineLength)
++{
++	yStart_ = yStart;
++	yEnd_ = yEnd;
++	lineLength_ = lineLength;
++}
++
+ /*
+  * Get width and height at which the bayer-pattern repeats.
+  * Return pattern-size or an empty Size for an unsupported inputFormat.
+@@ -894,15 +938,16 @@ void DebayerCpuThread::copyLine(unsigned int index, const uint8_t *linePointers[
+ 				       static_cast<ptrdiff_t>(debayer_->inputConfig_.stride);
+ 		const int *shift = debayer_->blackShift_[(firstRow_ + rows) & 1];
+ 
++		unsigned int packedBytes = (lineLength_ / (4 * sizeof(uint16_t))) * 5;
+ 		if (!packedLine_.empty()) {
+-			memcpy(packedLine_.data(), src, packedLine_.size());
++			memcpy(packedLine_.data(), src, packedBytes);
+ 			src = packedLine_.data();
+ 		}
+ 
+ 		unpackMtisp10To12(reinterpret_cast<uint16_t *>(buffer), src,
+-				  lineBufferLength_ / sizeof(uint16_t), shift);
++				  lineLength_ / sizeof(uint16_t), shift);
+ 	} else {
+-		memcpy(buffer, src, lineBufferLength_);
++		memcpy(buffer, src, lineLength_);
+ 	}
+ 
+ 	linePointers[line] = buffer + lineBufferPadding_;
+@@ -971,7 +1016,7 @@ void DebayerCpuThread::storeYuvLines(uint8_t *dstY, uint8_t *dstUV)
+ 
+ 	const unsigned int width = debayer_->window_.width;
+ 	const unsigned int uIndex = debayer_->swapUV_ ? 1 : 0;
+-	uint8_t *dstY1 = dstY + debayer_->outputConfig_.stride;
++	uint8_t *dstY1 = dstY + debayer_->renderStride_;
+ 	const uint8_t *rgb0 = rgbLines_[0].data();
+ 	const uint8_t *rgb1 = rgbLines_[1].data();
+ 
+@@ -1013,9 +1058,9 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+ 	firstRowSrc_ = src;
+ 	firstRow_ = window.y + yStart_;
+ 	/* Adjust dst for yStart_ */
+-	dst += yStart_ * debayer_->outputConfig_.stride;
++	dst += yStart_ * debayer_->renderStride_;
+ 	if (dstUV)
+-		dstUV += yStart_ / 2 * debayer_->outputConfig_.stride;
++		dstUV += yStart_ / 2 * debayer_->renderStride_;
+ 
+ 	if (debayer_->inputConfig_.patternSize.height == 2)
+ 		process2(frame, src, dst, dstUV);
+@@ -1031,7 +1076,7 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst,
+ 				uint8_t *dstUV)
+ {
+-	unsigned int outputStride = debayer_->outputConfig_.stride;
++	unsigned int outputStride = debayer_->renderStride_;
+ 	unsigned int inputStride = debayer_->inputConfig_.stride;
+ 	Rectangle &window = debayer_->window_;
+ 	unsigned int yEnd = yEnd_;
+@@ -1102,7 +1147,7 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 
+ void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
+-	unsigned int outputStride = debayer_->outputConfig_.stride;
++	unsigned int outputStride = debayer_->renderStride_;
+ 	unsigned int inputStride = debayer_->inputConfig_.stride;
+ 
+ 	/*
+@@ -1252,10 +1297,26 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+ 	params_ = params;
+ }
+ 
++static Rectangle clampCpuCropRect(const Rectangle &r, unsigned int inW, unsigned int inH)
++{
++	const unsigned int margin = 4;
++	unsigned int maxW = (inW > 2 * margin ? inW - 2 * margin : 4) & ~3U;
++	unsigned int maxH = (inH > 2 * margin ? inH - 2 * margin : 4) & ~3U;
++	unsigned int w = std::min(std::max(r.width & ~3U, 4U), maxW);
++	unsigned int h = std::min(std::max(r.height & ~3U, 4U), maxH);
++	int x = std::max<int>(r.x, margin) & ~3;
++	int y = std::max<int>(r.y, margin) & ~3;
++	if (x + static_cast<int>(w) > static_cast<int>(inW - margin))
++		x = std::max<int>((static_cast<int>(inW - margin - w)) & ~3, static_cast<int>(margin));
++	if (y + static_cast<int>(h) > static_cast<int>(inH - margin))
++		y = std::max<int>((static_cast<int>(inH - margin - h)) & ~3, static_cast<int>(margin));
++	return Rectangle(x, y, w, h);
++}
++
+ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+ 			 const std::vector<FrameBuffer *> &outputs,
+ 			 const DebayerParams &params,
+-			 [[maybe_unused]] const Rectangle &crop)
++			 const Rectangle &crop)
+ {
+ 	FrameBuffer *output = outputs[0];
+ 
+@@ -1278,27 +1339,77 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
  	if (!in.isValid() || !out.isValid()) {
  		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
  		metadata.status = FrameMetadata::FrameError;
@@ -1106,6 +1373,132 @@ index fd41b56..b8c39af 100644
 +		inputBufferReady.emit(input);
  		return;
  	}
+ 
++	const unsigned int inW = inputSize_.width;
++	const unsigned int inH = inputSize_.height;
++	const bool canScaleNow = yuvOutput_ && !swapUV_;
++	Rectangle baseWin = defaultWindow_;
++	if (baseWin.width != outputSize_.width || baseWin.height != outputSize_.height)
++		baseWin = clampCpuCropRect(baseWin, inW, inH);
++
++	Rectangle srcRect = baseWin;
++	if (canScaleNow && !crop.isNull()) {
++		Rectangle bounded = crop.boundedTo(Rectangle(0, 0, inW, inH));
++		Size size = bounded.size().boundedToAspectRatio(outputSize_);
++		if (!size.isNull() && size.width < defaultWindow_.width)
++			srcRect = clampCpuCropRect(size.centeredTo(bounded.center()), inW, inH);
++	}
++	const bool needScale = srcRect.width != outputSize_.width ||
++			       srcRect.height != outputSize_.height;
++
++	window_ = srcRect;
++	renderStride_ = needScale ? srcRect.width : outputConfig_.stride;
++	stats_->setWindow(Rectangle(srcRect.size()));
++
++	const unsigned int patH = inputConfig_.patternSize.height;
++	const unsigned int patW = inputConfig_.patternSize.width;
++	unsigned int lineLength = srcRect.width * inputConfig_.bpp / 8 +
++				  2 * patW * inputConfig_.bpp / 8;
++	if (unpackMtisp_)
++		lineLength = srcRect.width * sizeof(uint16_t) +
++			     2 * patW * sizeof(uint16_t);
++
++	unsigned int yStart = 0;
++	unsigned int linesPerThread = (srcRect.height / threads_.size()) & ~(patH - 1);
++	if (!linesPerThread)
++		linesPerThread = patH;
++	for (size_t i = 0; i + 1 < threads_.size(); i++) {
++		unsigned int yEnd = std::min(yStart + linesPerThread, static_cast<unsigned int>(srcRect.height));
++		threads_[i]->setFrameRange(yStart, yEnd, lineLength);
++		yStart = yEnd;
++	}
++	threads_.back()->setFrameRange(yStart, srcRect.height, lineLength);
++
++	/* The chroma plane of YUV outputs may be part of the first plane. */
++	uint8_t *outDst = out.planes()[0].data();
++	uint8_t *outDstUV = nullptr;
++	if (yuvOutput_)
++		outDstUV = out.planes().size() > 1
++			       ? out.planes()[1].data()
++			       : outDst + outputConfig_.stride * outputSize_.height;
++
++	uint8_t *renderDst = outDst;
++	uint8_t *renderDstUV = outDstUV;
++	if (needScale) {
++		renderDst = bounceNv12_.data();
++		renderDstUV = bounceNv12_.data() + srcRect.width * srcRect.height;
++	}
++
+ 	stats_->startFrame(frame);
+ 
+ 	workPendingMutex_.lock();
+ 	workPending_ = (1 << threads_.size()) - 1;
+ 	workPendingMutex_.unlock();
+ 
+-	/* The chroma plane of YUV outputs may be part of the first plane. */
+-	uint8_t *dst = out.planes()[0].data();
+-	uint8_t *dstUV = nullptr;
+-	if (yuvOutput_)
+-		dstUV = out.planes().size() > 1
+-			      ? out.planes()[1].data()
+-			      : dst + outputConfig_.stride * window_.height;
+-
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), dst, dstUV);
++				     in.planes()[0].data(), renderDst, renderDstUV);
+ 
+ 	{
+ 		MutexLocker locker(workPendingMutex_);
+@@ -1307,6 +1418,22 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input,
+ 		});
+ 	}
+ 
++	if (needScale) {
++		int srcW = static_cast<int>(srcRect.width);
++		int srcH = static_cast<int>(srcRect.height);
++		int scaleRet = libyuv::NV12Scale(bounceNv12_.data(), srcW,
++						 bounceNv12_.data() + srcRect.width * srcRect.height, srcW,
++						 srcW, srcH,
++						 outDst, outputConfig_.stride, outDstUV, outputConfig_.stride,
++						 outputSize_.width, outputSize_.height,
++						 libyuv::FilterMode::kFilterBilinear);
++		if (scaleRet != 0) {
++			LOG(Debayer, Error) << "CPU zoom NV12Scale failed: " << scaleRet;
++			metadata.status = FrameMetadata::FrameError;
++		}
++	}
++	LOG(Debayer, Debug) << "CPU crop " << srcRect.toString() << " -> " << outputSize_.toString();
++
+ 	for (unsigned int i = 0; i < metadata.planes().size(); i++)
+ 		metadata.planes()[i].bytesused = out.planes()[i].size();
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 1421d59..bb7946a 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -45,6 +45,7 @@ public:
+ 	void process(uint32_t frame, FrameBuffer *input,
+ 		     const std::vector<FrameBuffer *> &outputs,
+ 		     const DebayerParams &params, const Rectangle &crop) override;
++	bool canCrop() const override { return true; }
+ 	int start() override;
+ 	void stop() override;
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
+@@ -162,6 +163,13 @@ private:
+ 	debayerFn debayer2_;
+ 	debayerFn debayer3_;
+ 	Rectangle window_;
++	Rectangle centerWindow_;
++	Rectangle defaultWindow_;
++	Size inputSize_;
++	Size outputSize_;
++	unsigned int maxLineWidth_ = 0;
++	unsigned int renderStride_ = 0;
++	std::vector<uint8_t> bounceNv12_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
  
 diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
 index 5737e6f..eb7583e 100644

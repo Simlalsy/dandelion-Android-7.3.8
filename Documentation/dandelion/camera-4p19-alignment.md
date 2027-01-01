@@ -176,7 +176,7 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 | --- | --- | --- |
 | 前置摄像头 `GC5035`（5MP） | 已移植（后续更新） | 本报告初稿撰写时仅含单后摄；后续版本已接入 GC5035 前摄（2-lane `data-lanes=<1 3>`、MCLK 26 MHz、`camsv2` 出流 30 fps、跨重启自动加载），详见 [前置相机 GC5035 对齐专项报告](front-camera-gc5035-alignment.md)（前摄镜像/成片方向待肉眼复核） |
 | 自动对焦 AF 算法（PDAF/对比度 AF） | 未实现（仅手动对焦已通） | `ipa_simple` 无 PDAF 统计输入；当前提供完整的 `AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` 手动对焦，`minFocusDistance=14.2857 D`、`calibration=APPROXIMATE` |
-| 数码变焦 `SCALER_MAX_ZOOM` 与点按测光区域 | CPU 模式下受限 | 上游 `simple` 管线 `canCrop()` 仅在 `mode: gpu` 开放；`maxRegions=[0,0,0]`，点按测光请求会被 HAL 拒绝，`LiveView` 捕获后打印 `FEATURE_UNSUPPORTED` 并安全回退，不崩溃 |
+| 数码变焦 `SCALER_MAX_ZOOM` 与点按测光区域 | 数码变焦已支持（上限 `4.0`），点按测光区域受限 | 补丁第 17 项在 CPU 软 ISP 下实现 `ScalerCrop` 空间缩放（复用 `libyuv` 双线性），`SCALER_MAX_ZOOM=4.0` 且切回 1.0× 完整恢复（见 10.5 节）；`maxRegions=[0,0,0]`，点按测光请求仍会被 HAL 拒绝，`LiveView` 捕获后打印 `FEATURE_UNSUPPORTED` 并安全回退，不崩溃 |
 | 13MP 预览流畅度 | 6–7 fps（CPU 软 ISP） | 硬件出流为满 30 fps，瓶颈在纯 CPU 对 `4200×3120` RAW10 解拜耳与 `PostProcessorYuv` 转换；默认 1280×960 预览满 30 fps |
 | 陀螺仪/加速度计辅助 EIS/OIS 或传感器驱动 | 未接入 | 4.19 传感器挂在 SCP 协处理器私有总线 + Nanohub，7.3.8 内核未移植 SCP IPI/Nanohub 栈 |
 | 曝光锁定 / 手动 ISO / 手动快门 | 未开放 | `aeLockAvailable=false`、`aeAvailableModes=[ON]`（当前仅自动曝光模式）；4.19 AWB locus 已配 `unitGain` 启用（见第 10 节）；CCM 保守未写默认 |
@@ -246,12 +246,26 @@ JPEG 修好后，13MP **预览**仍出现横向拖影条纹和底部亮绿带，
 - 运维纪律全程遵守：所有 YAML 切换均为 `am force-stop` → 等 8 s → `setprop ctl.stop` → 轮询 `init.svc` 停稳 → `sleep 2` → 同目录临时文件原子 `mv` → `setprop ctl.start` 轮询 `running`；**零手动 `kill`、零强杀 provider**，测试后清理全部缓存与临时文件并恢复候选 v2 LiveView 安装包。
 
 
-### 10.5 CPU 软 ISP 数码变焦（`SCALER_CROP_REGION`）的架构边界（源码核实）
+### 10.5 CPU 软 ISP 数码变焦（`SCALER_CROP_REGION`）原生实现与真机验证（历史限制已解决）
 
-`LiveView` 在 CPU 模式下 `SCALER_AVAILABLE_MAX_DIGITAL_ZOOM` 为 `1.0`（`btn_zoom` 因此只显示 `1.0x`），这不是漏开配置项，而是上游 `DebayerCpu` 的架构设计：
+**更新说明**：本节早前记录“CPU 软 ISP 不支持数码变焦（`SCALER_MAX_ZOOM=1.0`）”为当时未做代码扩展前的上游架构现状。随后已在补丁第 17 项中以干净、可复现的改动打通 CPU 模式数码变焦并**已在真机完成全链路、跨热重启持久验证**；本节保留上游限制根因、三个实测排查出的坑与最终验证数据。
 
-- `Debayer` 基类默认 `canCrop()` 返回 `false`（`src/libcamera/software_isp/debayer.h:53`），`DebayerCpu` 未重写该方法；只有支持纹理 UV 采样的 EGL/GPU 解拜耳后端才支持 `crop` 缩放。
-- `DebayerCpu::process`（`debayer_cpu.cpp:1255-1258`）显式以 `[[maybe_unused]] const Rectangle &crop` 忽略裁剪参数；它按 `configure()` 时确定的 `window_`（`debayer_cpu.h:164`）做 **1:1 Bayer 像素窗口解拜耳**。
-- `DebayerCpuThread::configure`（`debayer_cpu.cpp:801/810`）在线程初始化时按 `window_.width` 固定分配行缓冲和打包行缓冲，不支持每帧改变输出宽度做空间缩放。上游 `simple.cpp` 的 `updateScalerCrop()`（约 978 行）也显式检查 `swIsp_->canCrop()` 为 false 时不注册 `controls::ScalerCrop`。
+**1. 上游原始限制（已解除）**：上游 `DebayerCpu` 默认 `canCrop()` 为 false、`process` 以 `[[maybe_unused]] const Rectangle &crop` 忽略裁剪参数，并按 `configure()` 时固定的 `window_` 做 1:1 解拜耳；`simple.cpp` 的 `updateScalerCrop()` 因此不注册 `controls::ScalerCrop`，`SCALER_MAX_ZOOM=1.0`。本机 `mode: gpu` 虽支持纹理 UV 缩放，但在 Redroid 下实测仅 5–6 fps 且右侧花屏不可用，因此需要在 `mode: cpu` 下解决。
 
-我们已在真机验证 GPU/EGL 软 ISP 在本机 Redroid 环境下存在低帧率与右侧花屏问题，因此持久采用 `mode: cpu`。在 CPU 后端实现真正的数码变焦需要额外引入保持 2×2 Bayer 相位对齐的空间缩放器，会改动高频逐行热路径并带来摩尔纹与性能回退风险，故不贸然修改，如实记录 `maxZoom=1.0` 为当前已知设计限制。同理，上游 `simple` 管线 `maxRegions` 默认 `{0,0,0}`，点按测光在 `LiveView` 中已有安全的 `FEATURE_UNSUPPORTED` 回退。
+**2. 实现方式（复用上游 `ScalerCrop` 与 `DebayerEGL` 窗口模型 + `libyuv`，不自造控制栈）**：
+- `DebayerCpu`：开放静态 `canCrop() = true`，采用 `DebayerEGL` 相同的 `kMaxCropScale = 1.05` 窗口模型计算 `centerWindow_`/`defaultWindow_`；线程行缓冲按 `maxLineWidth_` 预分配，每帧 `process` 用 `setFrameRange` 在条件变量保护下同步各线程行区间与安全行宽，解拜耳行内按 Bayer 相位解包（4 像素对齐、四周留 ≥4 px 安全边距防解包越界读），`storeYuvLines`/`process` 统一写 `renderStride_`；裁剪后写内部双平面 `bounceNv12_`，再用静态链接的 `libyuv::NV12Scale`（`kFilterBilinear`）缩放到输出 NV12（不点采样，防 1.625× 非整数降采样摩尔纹）；`stats_->setWindow(Rectangle(srcRect.size()))` 保证分区 AWB 统计窗口与画面一致。仅在输出为可写 NV12 时做空间缩放。
+- `simple.cpp`：`sensorCrop_` 取 `PixelArrayActiveAreas`（原生 `4208×3120` 活动区，对应 Camera2 `SCALER_CROP_REGION` 坐标系）；在 `configure` 真正赋值 `inputCfg` 后调用 `swIsp_->configure` 前同步 `data->captureSize_ = inputCfg.size`。
+- `camera_device.cpp`：`processControls` 把 `ANDROID_SCALER_CROP_REGION`（Android `MarshalQueryableRect` 原生布局 `[left, top, width, height]`，与 `Rectangle{x,y,w,h}` 一致，上游代码本就正确）传给 `controls::ScalerCrop`；**未携带该键时显式补齐默认 `activeArray`**。`build_libcamera.sh` 给 `core` 链接 `libyuv.a`（不新增 `DT_NEEDED`）。
+
+**3. 实测排查出的两个关键根因（避免重复踩坑）**：
+- **`captureSize_` 与真实 ISP 输入尺寸不一致导致画面偏移/倍率错**：枚举/探测阶段调用过 `updateScalerCrop` 会把 `captureSize_` 改成 13MP 探测尺寸（`4208×3120`），而真正开流时软 ISP 输入是 `2104×1560`；此时 `zoomCrop` 用 `captureSize_/sensorCrop_`（1:1）换算，把 `4208` 坐标直接当成 `2104` 输入像素坐标裁剪。在 `swIsp_->configure` 前把 `captureSize_` 显式同步为 `inputCfg.size` 后倍率与中心立刻精确。
+- **切回 `1.0×` 视野卡住（全帧 NCC 仅 0.18）的真因——`simple` 粘性 `ScalerCrop` 语义 + `cameraserver` 增量 settings**：原版 `LiveView` 在 `1.0×` 不调用 `rb.set(SCALER_CROP_REGION)`，而 Android `cameraserver` 不会把模板默认键放进 `camera3Request->settings`（实测 `HAL_NO_KEY`），上游 `simple.cpp` `zoomCrop` 又有注释写明 *“A crop holds for the requests after it too”*（未指定 `ScalerCrop` 就保留上一次的 `scalerCrop_`），于是切回 1.0× 后一直沿用上次 `2.0×` 裁剪（帧率也是 30 fps，所以只看帧率会被迷惑）。Android `CaptureRequest.SCALER_CROP_REGION` Javadoc 明确规定缺省为 *“left as the default activeArray size”*，故在 HAL `processControls` 对缺省请求补齐 `activeArray` 后彻底修复，**无需修改任何 App 代码**，第三方 App 同样受益。另注：验证时切勿每帧 `Info` 打日志（会灌爆 logcat 环形缓冲导致 `logcat` 超时）或用手调版 `applyZoomToBuilder` 掩盖 HAL 行为，验收以原版 App 逻辑为准。
+
+**4. 干净全量构建与真机跨热重启实测（补丁 17 项，4 库 SHA 见 `userspace/hal/camera/README.md`）**：
+- 测试对象：`LiveView` 原版 `applyZoomToBuilder`（仅在测试 APK 中固定首开后摄与把 JPEG 导出到缓存以便读回 NCC 测量，绝不触碰前摄）。
+- 结果（重启前 / 热重启 `96.4 s` 后各跑一遍全过）：`SCALER_MAX_ZOOM=4.0`；`1.0→1.5→2.0→1.0×` 全部 `ZOOM_APPLIED`；
+  - 1.5×：最佳窗口中心 `(318.0, 240.0)`（`640×480` 归一化下与中心 `(320,240)` 误差 ≤2 px），固定理论窗口 `w=54` 处 NCC **`0.9487–0.9583`**，`w=54` 相关性高于 `w=40`（确为更宽视野），预览 **29–30 fps**；
+  - 2.0×：中心 `(320.0, 240.0)`，固定理论窗口 `w=40` 处 NCC **`0.9592–0.9681`**，`w=40` 相关性高于 `w=54`（确为更窄视野），预览 **30 fps**；
+  - 切回 1.0×：视野与初始 1.0× 全帧相关系数 **`0.9959`（重启前）/ `0.9983`（重启后）**，帧率回到与初始 1.0× 一致的 `18–19 fps`（对称恢复铁证，初始/1.0× 全景 1.625× 降采样 CPU 开销约 `18–19 fps`）；
+  - 变焦 JPEG 仍保持 `1280×960`、`EXIF tag=1 fnum=2.2 focal=3.43`；VCM 对焦 DAC `511/870` 精确且关流归 `0`；13MP JPEG `4.29 MB` 正常；前摄全程 `suspended`；`E libcamera=0`；最新墓碑停在历史旧墓碑未新增；重启后 4 库 SHA、`boot`（`425950a2...`）与 `recovery`（`4d39e59f...`）全部核验一致；收尾恢复手机候选 v2 APK 并熄屏充电。
+- 已知限制：`maxRegions` 仍为 `{0,0,0}`（点按测光/对焦区域未开放，`LiveView` 安全回退）；1.0× 全画幅预览约 18–19 fps（1.5×/2.0× 因裁剪后像素少跑满 30 fps）；空间缩放仅在输出为 NV12 时启用。

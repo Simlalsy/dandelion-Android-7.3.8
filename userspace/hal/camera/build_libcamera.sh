@@ -206,7 +206,7 @@ build_core() {
   parallel_compile "${pairs[@]}" || { echo "core compile failures"; return 1; }
   "$CC" --target=aarch64-linux-android33 -fuse-ld=lld -nostdlib -shared -Wl,-soname,libcamera.so \
     -Wl,--no-undefined,-z,now,-z,relro,-z,noexecstack,--gc-sections,--build-id=sha1,--as-needed \
-    "$NDK/crtbegin_so.o" "${objs[@]}" "$LIB/libyaml.a" "$CXXFS" "$RT" \
+    "$NDK/crtbegin_so.o" "${objs[@]}" "$LIB/libyaml.a" "$LIB/libyuv.a" "$CXXFS" "$RT" \
     "$LIB/libcamera-base.so" "$SYS64/libEGL.so" "$SYS64/libGLESv2.so" "$SYS64/liblog.so" \
     "$SYS64/libc++.so" "$NDK/libc.so" "$NDK/libm.so" "$NDK/libdl.so" \
     "$NDK/crtend_so.o" -o "$LIB/libcamera.so" > "$LOG/link_core.log" 2>&1 \

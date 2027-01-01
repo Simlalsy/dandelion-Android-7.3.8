@@ -102,3 +102,38 @@ transiently accepted then re-raised while coupled. It is intentionally not persi
 
 `userspace/perf-tuning` applies ZRAM 2 GiB swap (LZ4) and VM/TCP sysctls at
 `sys.boot_completed=1`; see its README for details and opt-in BBR/FQ/CAKE/BFQ/ZSTD commands.
+
+## Display refresh and libcamera compiler-flag verification (2027-01-02)
+
+### Physical display refresh (`/dev/fb0`) during UI scrolling
+
+Earlier observations of ~6 Hz `/dev/fb0` changes were measured while a CPU soft-ISP camera preview was
+running at low frame rate. Re-measured with a freestanding probe (`fbmon`, 4 KB FNV hash of row y=700
+every ~2 ms for 3 s) while scrolling the Settings app with backlight 0: consecutive frame changes were
+spaced ~16–17 ms apart (e.g. `331, 347, 381, 415, 449, 465, ...` ms), with 143 changes over 3000 ms
+(~47.7 changes/s including app-startup and swipe gaps). `SurfaceFlinger` reports
+`VSYNC period: 16666666 ns` and uses synthetic vsync while HWC hardware vsync is disabled. Conclusion:
+the UI/vncserver/`/dev/fb0` path is not throttled to 6 Hz; the low physical update rate previously
+seen came from the camera preview producer (~6 fps at full-resolution soft debayer), not the display.
+
+### libcamera C++ optimization flags (`-O1` vs `-O2` vs `-O3`)
+
+`userspace/hal/camera/build_libcamera.sh` compiles libcamera C++ with `-O1 -g0`. Clean full builds
+were made with `-O2` and `-O3` in fresh `DAND_WORK` directories from the same `orient90` patch
+(`640a0952...`, 24 files) with source trees verified byte-identical by `diff -r`. A/B test: Open
+Camera 1.57.1 Camera2 preview (rear camera, backlight low, 4–5 s sampling window), CPU% measured
+from `/proc/<provider>/stat` and per-thread `/proc/<provider>/task/*/stat` (`DebayerCpu*` threads).
+
+| Build | Provider proc CPU% (trials) | DebayerCpu threads CPU% (trials) |
+|---|---|---|
+| `-O1` (baseline, kept) | 592.0, 587.4, 591.9 (avg 590.4) | 272.8, 269.7, 272.5 (avg 271.7) |
+| `-O2` (clean full build) | 590.1, 580.3, 581.2 (avg 583.9) | 270.6, 265.7, 266.2 (avg 267.5) |
+| `-O3` (clean full build, 1 trial) | 586.5 | 267.5 |
+
+`-O2` reduced provider CPU by ~1.1% and DebayerCpu threads by ~1.5% (within noise/marginal); `-O3`
+was ~1% lower. All builds passed preview smoke tests with no libcamera errors. Decision: keep the
+verified `-O1` baseline (no library replacement); the dominant camera preview CPU cost is full-res
+4200×3120 debayer per frame when a JPEG stream is configured alongside preview (Open Camera), which
+compiler flags do not materially change. The phone was restored to the verified `orient90` `-O1`
+libraries (`47168f3d...`, `8078565a...`, `d0bbd64c...`, `d4546024...`) and left asleep/idle.
+

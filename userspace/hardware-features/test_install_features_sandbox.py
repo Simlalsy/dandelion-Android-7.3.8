@@ -14,14 +14,15 @@ FILES = HERE / "files"
 
 
 class FeatureXmlContentTest(unittest.TestCase):
-    def test_camera_and_touch_xml_never_declares_autofocus_or_audio(self):
+    def test_camera_and_touch_declares_verified_autofocus_never_audio_or_front_af(self):
         root = ET.parse(FILES / "zz930-camera-and-touch.xml").getroot()
         self.assertEqual(root.tag, "permissions")
         feats = [el.attrib["name"] for el in root.findall("feature")]
         self.assertIn("android.hardware.camera.flash", feats)
         self.assertIn("android.hardware.camera.front", feats)
+        self.assertIn("android.hardware.camera.autofocus", feats)
         self.assertIn("android.hardware.touchscreen.multitouch.jazzhand", feats)
-        self.assertNotIn("android.hardware.camera.autofocus", feats)
+        self.assertNotIn("android.hardware.camera.front.autofocus", feats)
         for f in feats:
             self.assertNotIn("audio", f)
             self.assertNotIn("microphone", f)

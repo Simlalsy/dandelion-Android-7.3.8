@@ -249,6 +249,7 @@ def evaluate_hardware_feature_set(features: set):
     must_have = {
         "android.hardware.camera.flash",
         "android.hardware.camera.front",
+        "android.hardware.camera.autofocus",
         "android.hardware.touchscreen.multitouch.jazzhand",
     }
     must_not_have = {
@@ -382,7 +383,7 @@ def main(argv=None):
     ap.add_argument("--expect-boot-sha", default=DEFAULT_EXPECTED_BOOT_SHA)
     ap.add_argument("--require-asleep", action="store_true")
     ap.add_argument("--max-tombstone", default=None, help="e.g. tombstone_41 (fail if newer tombstone exists)")
-    ap.add_argument("--require-hardware-features", action="store_true", help="Require dandelion feature XML alignment (camera.flash/front, multitouch jazzhand, unavailable motion sensors)")
+    ap.add_argument("--require-hardware-features", action="store_true", help="Require dandelion feature XML alignment (camera.flash/front/autofocus, multitouch jazzhand, unavailable motion sensors)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 

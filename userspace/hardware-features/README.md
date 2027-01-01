@@ -10,11 +10,12 @@
 |---|---|---|---|
 | 相机闪光灯 | 未声明 `android.hardware.camera.flash`（通用 `android.hardware.camera.xml` 注释写的是 non auto-focus 集） | **声明 `camera.flash`** | 后摄 SY7803 闪光灯/手电筒经 `CameraManager.setTorchMode` 实测可用，`dumpsys media.camera` 后摄 `Has a flash unit: true`、前摄 `false` |
 | 前置摄像头 | 未声明 `android.hardware.camera.front`（前摄 GC5035 虽已枚举但 feature 缺失） | **声明 `camera.front`** | `dumpsys media.camera` 双摄，`Facing: Front, Orientation: 270` |
+| 自动对焦（后摄） | 未声明 `android.hardware.camera.autofocus` | **声明 `camera.autofocus`**（不声明 `camera.front.autofocus`） | 后摄 CDAF（AF v3）已真机跨重启验证：`afAvailableModes=[0,1,4,3]`、手动对焦与单触/连续自动对焦均收敛锁定；前摄 GC5035 定焦 `afModes=[0]` |
 | 多点触控等级 | 仅声明 `touchscreen`（模板 `touchscreen.xml` 写的是不支持多点版） | **声明 `touchscreen.multitouch` / `.distinct` / `.jazzhand`**（jazzhand 全集） | `/dev/input/event2`（`NVTCapacitiveTouchScreen`, `spi-nt36525b`）`getevent -p` ioctl 能力查询返回 `ABS_MT_SLOT` `max=9`（10 个独立槽位）+ `TRACKING_ID`/`POSITION_X`/`POSITION_Y`/`TOUCH_MAJOR`/`PRESSURE` |
 | 加速度计/指南针 feature 虚标 | 通用 `handheld_core_hardware.xml` 声明了 `sensor.accelerometer` 和 `sensor.compass` | 用 `<unavailable-feature>` **取消这两项声明** | `dumpsys sensorservice` 实测 `No Sensors on the device`（`devInitCheck: -19` 即 `-ENODEV`）：4.19 传感器走 SCP Nanohub 私有总线，7.3.8 尚未移植该栈 |
 
 **刻意不声明的内容**：
-- **`android.hardware.camera.autofocus` 故意不加**：虽然后摄有 CN3927AF VCM 对焦马达，但目前手动对焦走 `AF_MODE_OFF + LENS_FOCUS_DISTANCE`，libcamera HAL 上报的 `availableAfModes` 只有 `{OFF}`。如果加 `camera.autofocus` feature，按 Android 规范第三方相机 App 会调用 `CONTROL_AF_MODE_AUTO` 自动对焦，与实际能力不符。等 AF 状态机实现并验证后再添加。
+- **`android.hardware.camera.autofocus` 已声明**（2027-01-02，后摄 CDAF 真机验证通过后）；**`android.hardware.camera.front.autofocus` 不声明**（前摄 GC5035 定焦，`afModes=[0]`）。
 - **多摄像头并发、RAW、手动 Sensor 参数、相机全手动等 feature**（`camera.concurrent` / `camera.raw` / `camera.manual_sensor` / `camera.full`）不声明，与当前 CPU 软 ISP 限制一致。
 - **音频与麦克风 feature 不动**：`handheld_core_hardware.xml` 中自带的音频/麦克风模板行本包既不增也不删。
 
@@ -66,14 +67,14 @@ sync
 
 安装并重启后：
 ```bash
-pm list features | grep -E 'camera.flash|camera.front|multitouch|sensor.accelerometer|sensor.compass'
+pm list features | grep -E 'camera.flash|camera.front|camera.autofocus|multitouch|sensor.accelerometer|sensor.compass'
 ```
-预期看到 `camera.flash`、`camera.front`、`multitouch`、`multitouch.distinct`、`multitouch.jazzhand`，且**不包含** `sensor.accelerometer` 与 `sensor.compass`。
+预期看到 `camera.flash`、`camera.front`、`camera.autofocus`、`multitouch`、`multitouch.distinct`、`multitouch.jazzhand`，且**不包含** `sensor.accelerometer` 与 `sensor.compass`（也不含 `camera.front.autofocus`）。
 
 也可以使用仓库只读体检工具加 `--require-hardware-features` 选项核验（见 `tools/healthcheck_930.py`）。
 
 测试：
-- `python3 -B test_install_features_sandbox.py`（4 个测试：XML 内容无 `autofocus`/audio 误标、`<unavailable-feature>` 只含指定两项；真 POSIX `sh` 沙箱下安装/重复安装/回滚后 `vendor/etc/permissions` 逐字节还原、无 manifest 零改动拒绝）。
+- `python3 -B test_install_features_sandbox.py`（4 个测试：XML 声明已验证的 `camera.autofocus`、无 `camera.front.autofocus`/audio 误标、`<unavailable-feature>` 只含指定两项；真 POSIX `sh` 沙箱下安装/重复安装/回滚后 `vendor/etc/permissions` 逐字节还原、无 manifest 零改动拒绝）。
 
 ## 6. 未来移植 SCP 传感器栈后怎么办
 

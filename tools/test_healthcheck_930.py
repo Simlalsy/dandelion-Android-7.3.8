@@ -112,6 +112,7 @@ class HealthcheckUnitTest(unittest.TestCase):
         good = {
             "android.hardware.camera.flash",
             "android.hardware.camera.front",
+            "android.hardware.camera.autofocus",
             "android.hardware.touchscreen.multitouch.jazzhand",
         }
         r1 = hc.evaluate_hardware_feature_set(good)
@@ -122,14 +123,15 @@ class HealthcheckUnitTest(unittest.TestCase):
         self.assertEqual(r2["unwanted_present"], ["android.hardware.sensor.accelerometer"])
         r3 = hc.evaluate_hardware_feature_set(set())
         self.assertFalse(r3["ok"])
-        self.assertEqual(len(r3["missing"]), 3)
-        parsed = hc.evaluate_hardware_features("feature:android.hardware.camera.flash\nfeature:android.hardware.camera.front\nfeature:android.hardware.touchscreen.multitouch.jazzhand\n")
+        self.assertEqual(len(r3["missing"]), 4)
+        parsed = hc.evaluate_hardware_features("feature:android.hardware.camera.flash\nfeature:android.hardware.camera.front\nfeature:android.hardware.camera.autofocus\nfeature:android.hardware.touchscreen.multitouch.jazzhand\n")
         self.assertTrue(parsed["ok"])
 
     def test_run_healthcheck_optional_hardware_features_flag(self):
         good_pm = (
             "feature:android.hardware.camera.flash\n"
             "feature:android.hardware.camera.front\n"
+            "feature:android.hardware.camera.autofocus\n"
             "feature:android.hardware.touchscreen.multitouch.jazzhand\n"
         )
 

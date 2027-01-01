@@ -19,7 +19,7 @@ FEATURE_XML_CAMERA_TOUCH_REL = "vendor/etc/permissions/zz930-camera-and-touch.xm
 FEATURE_XML_UNAVAILABLE_REL = "vendor/etc/permissions/zz930-unavailable-sensors.xml"
 
 FEATURE_XML_MANAGED_SHA256 = {
-    FEATURE_XML_CAMERA_TOUCH_REL: "b48e6217a9a4163aaccfc099f69cf8b21b2e0a0394cdca440605952fdc1f751b",
+    FEATURE_XML_CAMERA_TOUCH_REL: "6a342bbeacf30d33b0b5bde7f5d3ea9551febe9ddd2ede20e8b6a5389af36623",
     FEATURE_XML_UNAVAILABLE_REL: "4441ab144eb78d0c12bf01e582895599f82bd68b273dfe59a18f8ecd740d85d9",
 }
 

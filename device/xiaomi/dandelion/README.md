@@ -42,6 +42,8 @@ python3 device/xiaomi/dandelion/scripts/prepare_prebuilt.py \
 
 > **为什么 `boot.img` 还要带 DTB？** `bringup_fdt_override.c` 在启动早期保留 bootloader（LK）传入的 FDT 做内存预留扫描（并用其 `atag,devinfo` 与面板参数），随后将 `initial_boot_params` 切换为内嵌主线 FDT。`board.dtb` 与内嵌 FDT 字节完全一致，确保 mkbootimg header v2 完整性校验、`dtbo` overlay 残留不会破坏启动，并且 `/chosen` 的 `atag,devinfo` 能正常传递给主线设备树。
 
+> **`dtbo` 分区说明**：本设备树不定义 `BOARD_PREBUILT_DTBOIMAGE`/`PRODUCT_DTBO`，刷机时保持原厂 `dtbo`（`p35`）不变即可；AOSP 13 在此配置下没有 `dtboimage` 目标（实测 `m dtboimage` 返回 `ninja: unknown target 'dtboimage'`），`m bootimage`/`m vendorimage` 不受影响。
+
 
 ### 2.1 配套 GPL 内核模块（Wi-Fi / BT / GPS / 前摄）
 

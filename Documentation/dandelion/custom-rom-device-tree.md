@@ -133,6 +133,7 @@ python3 device/xiaomi/dandelion/scripts/verify_vendor_artifacts.py \
 - **GPU DDK 与 CONSYS 固件**：闭源，需用户从自有设备提取，不入库；无 vendor 树时设备树可纯 AOSP 主机编译通过，但刷机需补齐。
 - **SELinux**：`sepolicy/` 提供空基线目录以通过纯 AOSP 构建，真机强制 enforcing 前需补齐策略（当前 Redroid 环境 SELinux Disabled/permissive）。
 - **LineageOS / crDroid**：`lineage_dandelion` 仅做了配置分支设计，**未在真实 LineageOS/crDroid 源码树上构建验证**；仅 AOSP 13 `android-13.0.0_r84` 完成真实主机编译。
+- **`dtbo` 分区**：设备树不生成 `dtbo.img`（未定义 `BOARD_PREBUILT_DTBOIMAGE`/`PRODUCT_DTBO`），刷机时保留原厂 `dtbo`（`p35`）；实测 AOSP `m dtboimage` 返回 `ninja: unknown target 'dtboimage'`，该目标在此设备树中不存在且非必需（主线内核通过 `boot.img` 内嵌 DTB 运行）。
 - **`/data` 首次启动会格式化**：`fstab.mt6765` 中 `/data` 为 `f2fs` 可格式化分区，当前 Redroid 的 `p41` 是 ext4；刷入原生 ROM 前必须备份数据。
 - **`android.hardware.power-service.example`**：AOSP `full_base.mk` 可能默认带入其示例模块，本设备树的 `power-default.rc` 覆盖其 `.rc` 启动我们的 `zz930-power-service`（构建时有 `overriding commands for target power-default.rc` 警告，最终产物经 `host_init_verifier` 与 service 检查确认无误）。
 

@@ -111,7 +111,7 @@ PRODUCT_COPY_FILES += \
     $(foreach f,$(wildcard $(DEVICE_PATH)/prebuilt/modules/*.ko),$(f):$(TARGET_COPY_OUT_VENDOR)/lib/modules/$(notdir $(f)))
 endif
 
-# Optional proprietary vendor tree (PowerVR GPU DDK userspace blobs, keymaster/gatekeeper/OMX etc.)
+# Optional proprietary vendor tree (PowerVR GPU DDK blobs and MTK CONSYS firmware; see proprietary-files.txt)
 ifneq ($(wildcard vendor/xiaomi/dandelion/dandelion-vendor.mk),)
 $(call inherit-product, vendor/xiaomi/dandelion/dandelion-vendor.mk)
 endif

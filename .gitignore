@@ -199,3 +199,8 @@ sphinx_*/
 !firmware/*.bin
 !firmware/*.fw
 !*.S
+
+# Device tree patch sources are part of the public device tree
+!device/xiaomi/dandelion/patches/
+!device/xiaomi/dandelion/patches/wifi/
+!device/xiaomi/dandelion/patches/wifi/*.patch

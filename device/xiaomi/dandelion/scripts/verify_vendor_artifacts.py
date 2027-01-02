@@ -97,17 +97,33 @@ def main() -> int:
             errors.append(f"not an AArch64 ET_REL kernel module: {name} (type={e_type}, machine={e_machine})")
         if VERMAGIC not in data:
             errors.append(f"missing expected vermagic in kernel module: {name}")
+    # If libcamera prebuilt HAL module is staged, the full bundle must be present and AArch64 ELF
+    cam_mod = vendor / "lib64/hw/camera.libcamera.so"
+    if cam_mod.is_file() or (vendor / "lib64/libcamera.so").is_file():
+        for rel in (
+            "lib64/hw/camera.libcamera.so",
+            "lib64/libcamera.so",
+            "lib64/libcamera-base.so",
+            "lib64/libcamera/ipa/ipa_soft_simple.so",
+        ):
+            cp = vendor / rel
+            if not cp.is_file():
+                errors.append(f"libcamera bundle incomplete, missing {rel}")
+            elif not is_aarch64_elf(cp):
+                errors.append(f"libcamera bundle entry is not a 64-bit AArch64 ELF: {rel}")
+
     mac = vendor / "etc/bluetooth/dandelion.bdaddr"
     if mac.is_file() and len(mac.read_bytes()) != 17:
         errors.append(f"etc/bluetooth/dandelion.bdaddr must be 17 bytes, got {len(mac.read_bytes())}")
 
     # Inspect all vendor init rc scripts
     rc_files = sorted((vendor / "etc/init").glob("*.rc")) if (vendor / "etc/init").is_dir() else []
+    hw_rc_files = sorted((vendor / "etc/init/hw").glob("*.rc")) if (vendor / "etc/init/hw").is_dir() else []
     if not rc_files:
         errors.append("no /vendor/etc/init/*.rc files found")
 
     svc_names = collections.Counter()
-    for rc in rc_files:
+    for rc in rc_files + hw_rc_files:
         for line in rc.read_text(encoding="utf-8", errors="replace").splitlines():
             s = line.strip()
             if s.startswith("service ") and not s.startswith("#"):
@@ -175,6 +191,9 @@ def main() -> int:
         ("aidl", "android.hardware.light", "ILights/default"),
         ("aidl", "android.hardware.vibrator", "IVibrator/default"),
         ("aidl", "android.hardware.gnss", "IGnss/default"),
+        ("hidl", "android.hardware.camera.provider", "@2.4::ICameraProvider/legacy/0"),
+        ("hidl", "android.hardware.thermal", "IThermal/default"),
+        ("aidl", "android.hardware.health", "IHealth/default"),
     ):
         if required not in hal_fq:
             errors.append(f"VINTF manifest missing expected HAL: {required}")

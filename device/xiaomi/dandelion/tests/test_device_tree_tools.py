@@ -118,15 +118,28 @@ class DeviceTreeToolsTests(unittest.TestCase):
                         "--from-dir", froot, "--out-dir", outdir, expect_rc=1)
 
     def test_install_libcamera_and_connectivity(self):
+        import struct
+
+        def fake_dso(machine=183, etype=3):
+            ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+            hdr = struct.pack("<16sHHIQQQIHHHHHH", ident, etype, machine, 1, 0, 0, 0, 64, 56, 0, 0, 0, 0, 64)
+            return hdr
+
         ld = self.tmp / "libs"
         ld.mkdir()
         for name in ["camera.libcamera.so", "libcamera.so", "libcamera-base.so", "ipa_soft_simple.so"]:
-            (ld / name).write_bytes(b"\x7fELF" + name.encode())
+            (ld / name).write_bytes(fake_dso())
         vx = self.tmp / "cam.xml"
         vx.write_bytes(b"<manifest><hal><name>android.hardware.camera.provider</name></hal></manifest>")
         self.run_script("scripts/install-libcamera-hal.py", "--lib-dir", ld, "--vintf-xml", vx)
-        self.assertEqual((self.dt / "prebuilt/libcamera/camera.redroid.so").read_bytes(), b"\x7fELFcamera.libcamera.so")
-        self.assertEqual((self.dt / "prebuilt/libcamera/ipa/ipa_soft_simple.so").read_bytes(), b"\x7fELF" + b"ipa_soft_simple.so")
+        self.assertEqual((self.dt / "prebuilt/libcamera/camera.redroid.so").read_bytes(), fake_dso())
+        self.assertEqual((self.dt / "prebuilt/libcamera/ipa/ipa_soft_simple.so").read_bytes(), fake_dso())
+
+        # Wrong architecture (x86_64) or wrong ELF type (ET_REL) must be rejected
+        (ld / "libcamera.so").write_bytes(fake_dso(machine=62))
+        self.run_script("scripts/install-libcamera-hal.py", "--lib-dir", ld, "--vintf-xml", vx, expect_rc=1)
+        (ld / "libcamera.so").write_bytes(fake_dso(etype=1))
+        self.run_script("scripts/install-libcamera-hal.py", "--lib-dir", ld, "--vintf-xml", vx, expect_rc=1)
 
         ch = self.tmp / "conn"
         ch.mkdir()

@@ -12,9 +12,22 @@ And --vintf-xml pointing to userspace/hal/camera/dandelion-camera.xml (HIDL came
 import argparse
 import hashlib
 import shutil
+import struct
 from pathlib import Path
 
 DT = Path(__file__).resolve().parents[1]
+
+
+def check_aarch64_dso(p: Path) -> bytes:
+    b = p.read_bytes()
+    if len(b) < 64 or b[:4] != b"\x7fELF":
+        raise SystemExit(f"Not ELF: {p}")
+    if b[4] != 2 or b[5] != 1:
+        raise SystemExit(f"Not ELF64 little-endian: {p}")
+    e_type, e_machine = struct.unpack_from("<HH", b, 16)
+    if e_type != 3 or e_machine != 183:
+        raise SystemExit(f"Not an AArch64 shared library (ET_DYN=3, EM_AARCH64=183), got e_type={e_type} e_machine={e_machine}: {p}")
+    return b
 
 
 def main() -> None:
@@ -53,16 +66,12 @@ def main() -> None:
     for name, p in required.items():
         if not p.is_file():
             raise SystemExit(f"Missing {p}")
-        b = p.read_bytes()
-        if b[:4] != b"\x7fELF":
-            raise SystemExit(f"Not ELF: {p}")
+        b = check_aarch64_dso(p)
         (dest / name).write_bytes(b)
         print(f"{name} size={len(b)} sha256={hashlib.sha256(b).hexdigest()}")
     if not ipa.is_file():
         raise SystemExit(f"Missing ipa_soft_simple.so ({ipa})")
-    b = ipa.read_bytes()
-    if b[:4] != b"\x7fELF":
-        raise SystemExit(f"Not ELF: {ipa}")
+    b = check_aarch64_dso(ipa)
     (dest / "ipa/ipa_soft_simple.so").write_bytes(b)
     print(f"ipa_soft_simple.so size={len(b)} sha256={hashlib.sha256(b).hexdigest()}")
 

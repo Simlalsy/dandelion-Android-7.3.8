@@ -121,6 +121,8 @@ python3 device/xiaomi/dandelion/scripts/verify_vendor_artifacts.py \
 
 `tests/test_device_tree_tools.py` 6 个离线单元测试：同步漂移检测（21 映射）、`prepare_prebuilt.py`（DTB/Image.gz 与 GPU ABI 拒绝）、`make-vendor-tree.py`（路径防穿越）、`install-libcamera-hal.py`/`install-connectivity-hal.py`、`prepare_connectivity_sources.py`（Wi-Fi 补丁 `git apply` + 蓝牙 overlay 锚点/rc 重命名）、`prepare_kernel_modules.py`（vermagic/ELF 校验）。PC、Ubuntu 24.04 仓库与 AOSP13-Build 树均通过。
 
+补充验收：对提交后的仓库归档（`git archive HEAD device/xiaomi/dandelion`）重新检出执行，`test_device_tree_sanity.py` 输出 `DEVICE_TREE_HOST_SANITY_OK`、6/6 单元测试通过；在 AOSP 13 源码树上用归档内的补丁与源文件执行 `prepare_connectivity_sources.py --check` 输出 `CONNECTIVITY_SOURCES_CHECK_OK (24 files)`。仓库根 `.gitignore` 已精确放行 `device/xiaomi/dandelion/patches/` 与 `device/xiaomi/dandelion/patches/wifi/*.patch`（提交 `a60867e94`），确保 Wi-Fi HAL 补丁源码随设备树一同入库。
+
 ## 7. 诚实边界清单（未做 / 未验证）
 
 - **仅完成主机编译验证，未把自定义 ROM 刷入手机**。手机当前保持干净 `#219`/Redroid 基线运行状态（`p33` boot SHA `89f018f8...` 未改动，`p2` recovery SHA `4d39e59f...` 未改动）。

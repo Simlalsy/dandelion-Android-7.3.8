@@ -1,0 +1,5 @@
+service vendor.gnss-dandelion /vendor/bin/zz930-gnss-service
+    class hal
+    user root
+    group root system inet
+    stdio_to_kmsg

@@ -1,0 +1,6 @@
+service vendor.bluetooth-1-1 /vendor/bin/hw/android.hardware.bluetooth@1.1-service-dandelion
+    class hal
+    user bluetooth
+    group bluetooth
+    capabilities NET_ADMIN NET_RAW
+    stdio_to_kmsg

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- gen4m supports scheduled scan; enables AOSP PNO reconnect after screen-off disconnect -->
+    <bool name="config_wifi_background_scan_support">true</bool>
+</resources>

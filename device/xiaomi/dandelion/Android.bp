@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+
+cc_binary {
+    name: "zz930-power-service",
+    srcs: ["hal/power/zz930_power.cpp"],
+    vendor: true,
+    cflags: ["-fno-rtti", "-fexceptions", "-Wno-error"],
+    shared_libs: [
+        "libbinder_ndk",
+        "android.hardware.power-V3-ndk",
+        "liblog",
+    ],
+}
+
+cc_binary {
+    name: "zz930-lights-service",
+    srcs: ["hal/lights/zz930_lights.cpp"],
+    vendor: true,
+    cflags: ["-fno-rtti", "-fexceptions", "-Wno-error"],
+    shared_libs: [
+        "libbinder_ndk",
+        "android.hardware.light-V2-ndk",
+        "liblog",
+    ],
+}
+
+cc_binary {
+    name: "zz930-gnss-service",
+    srcs: ["hal/gnss/zz930_gnss.cpp"],
+    vendor: true,
+    cflags: ["-fno-rtti", "-fexceptions", "-Wno-error"],
+    shared_libs: [
+        "libbinder_ndk",
+        "android.hardware.gnss-V2-ndk",
+        "liblog",
+    ],
+}
+
+cc_binary {
+    name: "zz930-vibrator-service",
+    srcs: ["hal/vibrator/VibratorFf.cpp"],
+    vendor: true,
+    cflags: ["-fno-rtti", "-fexceptions", "-Wno-error"],
+    shared_libs: [
+        "libbinder_ndk",
+        "android.hardware.vibrator-V2-ndk",
+        "liblog",
+    ],
+}
+
+cc_binary {
+    name: "zz930-thermal-service",
+    srcs: ["hal/thermal/zz930_thermal_hal.cpp"],
+    vendor: true,
+    cflags: ["-fexceptions", "-Wno-error"],
+    shared_libs: [
+        "android.hardware.thermal@1.0",
+        "android.hardware.thermal@2.0",
+        "libhidlbase",
+        "libutils",
+        "libbase",
+        "libcutils",
+        "liblog",
+    ],
+}
+
+// Wi-Fi control HAL (AOSP libwifi-hal sources with wmt-power.patch applied; writes '1'/'0' to /dev/wmtWifi)
+cc_library_shared {
+    name: "libwifi-hal-dandelion-ctrl",
+    vendor: true,
+    compile_multilib: "first",
+    srcs: [
+        "hal/wifi/wifi_hal_common.cpp",
+        "hal/wifi/driver_tool.cpp",
+        "hal/wifi/hal_tool.cpp",
+        "hal/wifi/wifi_hal_fallback.cpp",
+    ],
+    header_libs: [
+        "libwifi-hal_headers",
+        "libhardware_legacy_headers",
+    ],
+    export_header_lib_headers: [
+        "libwifi-hal_headers",
+        "libhardware_legacy_headers",
+    ],
+    shared_libs: [
+        "libbase",
+        "libcutils",
+        "liblog",
+        "libnl",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wno-unused-function",
+        "-DWIFI_DRIVER_STATE_CTRL_PARAM=\"/dev/wmtWifi\"",
+        "-DWIFI_DRIVER_STATE_ON=\"1\"",
+        "-DWIFI_DRIVER_STATE_OFF=\"0\"",
+        "-DWIFI_DRIVER_FW_PATH_PARAM=\"/sys/module/wlan/parameters/fwpath\"",
+    ],
+}
+
+// R1 gen4m vendor HAL plugin (dlopen()ed by AOSP wifi_legacy_hal_factory via vendor_hals XML)
+cc_library_shared {
+    name: "libwifi-hal-dandelion",
+    vendor: true,
+    compile_multilib: "first",
+    srcs: [
+        "hal/wifi-r1/eventloop.cpp",
+        "hal/wifi-r1/halstate.cpp",
+        "hal/wifi-r1/info.cpp",
+        "hal/wifi-r1/interface.cpp",
+        "hal/wifi-r1/nl80211.cpp",
+        "hal/wifi-r1/wifi_hal.cpp",
+    ],
+    header_libs: [
+        "libhardware_legacy_headers",
+    ],
+    shared_libs: [
+        "liblog",
+        "libnl",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Wno-error",
+        "-fvisibility=hidden",
+    ],
+}
+
+// Wi-Fi HIDL 1.6 service built from AOSP hardware/interfaces/wifi/1.6 sources linked to patched control HAL
+cc_binary {
+    name: "android.hardware.wifi@1.0-service-dandelion",
+    defaults: [
+        "android.hardware.wifi@1.0-service_default",
+        "android.hardware.wifi@1.0-service-lib_defaults",
+    ],
+    vendor: true,
+    header_libs: [
+        "libwifi-hal_headers",
+        "libhardware_legacy_headers",
+    ],
+    shared_libs: [
+        "libwifi-hal-dandelion-ctrl",
+    ],
+    cppflags: ["-Wno-error=implicit-fallthrough"],
+    init_rc: ["configs/wifi/init/android.hardware.wifi@1.0-service-dandelion.rc"],
+}
+
+// Bluetooth HIDL 1.1 btlinux HAL hardened for gen4m (bt_data.cpp management socket setup + user channel)
+cc_binary {
+    name: "android.hardware.bluetooth@1.1-service-dandelion",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "hal/bt-btlinux/bt_data.cpp",
+        "hal/bt-btlinux/bluetooth_hci.cc",
+        "hal/bt-btlinux/service.cc",
+    ],
+    local_include_dirs: ["hal/bt-btlinux"],
+    shared_libs: [
+        "android.hardware.bluetooth@1.0",
+        "android.hardware.bluetooth@1.1",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+        "libbase",
+        "libcutils",
+    ],
+    cflags: [
+        "-fno-rtti",
+        "-fno-exceptions",
+        "-Wno-deprecated-declarations",
+        "-Wno-unused-parameter",
+        "-Wno-error",
+    ],
+    init_rc: ["hal/bt-btlinux/android.hardware.bluetooth@1.1-service-dandelion.rc"],
+}

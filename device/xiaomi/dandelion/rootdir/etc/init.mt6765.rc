@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Board init for MT6765 (dandelion) on 7.3.8-userxd+.
+# Runs verified shell scripts via /system/bin/sh so no binary permission/uid assumptions
+# and host_init_verifier passes cleanly on pure AOSP builds.
+
+on post-fs-data
+    exec - root root -- /system/bin/sh /vendor/etc/dandelion/load-modules.sh
+    exec - root root -- /system/bin/sh /vendor/etc/dandelion/hal-prep.sh

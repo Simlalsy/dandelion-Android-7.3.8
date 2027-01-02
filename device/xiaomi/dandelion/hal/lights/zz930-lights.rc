@@ -1,0 +1,5 @@
+service vendor.light-dandelion /vendor/bin/zz930-lights-service
+    class hal
+    user root
+    group root system
+    stdio_to_kmsg

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Standard AOSP framework-res bool present across Android 13 -->
+    <bool name="config_allowAllRotations">true</bool>
+</resources>

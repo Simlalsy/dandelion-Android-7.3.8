@@ -1,0 +1,6 @@
+# dandelion vendor properties
+ro.hardware=mt6765
+ro.board.platform=mt6765
+ro.sf.lcd_density=320
+persist.vendor.bt.bdaddr_path=/vendor/etc/bluetooth/dandelion.bdaddr
+persist.vendor.wifi.sap.interface=ap0

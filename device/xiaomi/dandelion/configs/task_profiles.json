@@ -1,0 +1,259 @@
+{
+  "Attributes": [
+    {
+      "Name": "CpuSetCpus",
+      "Controller": "cpuset",
+      "File": "cpuset.cpus"
+    }
+  ],
+  "Profiles": [
+    {
+      "Name": "HighEnergySaving",
+      "Actions": []
+    },
+    {
+      "Name": "NormalPerformance",
+      "Actions": []
+    },
+    {
+      "Name": "ServicePerformance",
+      "Actions": []
+    },
+    {
+      "Name": "HighPerformance",
+      "Actions": []
+    },
+    {
+      "Name": "MaxPerformance",
+      "Actions": []
+    },
+    {
+      "Name": "RealtimePerformance",
+      "Actions": []
+    },
+    {
+      "Name": "CameraServicePerformance",
+      "Actions": []
+    },
+    {
+      "Name": "NNApiHALPerformance",
+      "Actions": []
+    },
+    {
+      "Name": "Dex2oatPerformance",
+      "Actions": []
+    },
+    {
+      "Name": "PerfBoost",
+      "Actions": []
+    },
+    {
+      "Name": "PerfClamp",
+      "Actions": []
+    },
+    {
+      "Name": "LowIoPriority",
+      "Actions": []
+    },
+    {
+      "Name": "NormalIoPriority",
+      "Actions": []
+    },
+    {
+      "Name": "HighIoPriority",
+      "Actions": []
+    },
+    {
+      "Name": "MaxIoPriority",
+      "Actions": []
+    },
+    {
+      "Name": "SystemMemoryProcess",
+      "Actions": []
+    },
+    {
+      "Name": "ProcessCapacityLow",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "CpuSetCpus",
+            "Value": "4-7"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "ProcessCapacityNormal",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "CpuSetCpus",
+            "Value": "0-7"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "ProcessCapacityHigh",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "CpuSetCpus",
+            "Value": "0-7"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "ProcessCapacityMax",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "CpuSetCpus",
+            "Value": "0-7"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "ServiceCapacityLow",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "CpuSetCpus",
+            "Value": "0-7"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "ServiceCapacityRestricted",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "CpuSetCpus",
+            "Value": "4-7"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "CameraServiceCapacity",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "CpuSetCpus",
+            "Value": "0-7"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "SFMainPolicy",
+      "Actions": [
+        {
+          "Name": "SetTimerSlack",
+          "Params": {
+            "Slack": "50000"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "SFRenderEnginePolicy",
+      "Actions": [
+        {
+          "Name": "SetTimerSlack",
+          "Params": {
+            "Slack": "50000"
+          }
+        }
+      ]
+    }
+  ],
+  "AggregateProfiles": [
+    {
+      "Name": "SCHED_SP_DEFAULT",
+      "Profiles": [
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "SCHED_SP_BACKGROUND",
+      "Profiles": [
+        "TimerSlackHigh"
+      ]
+    },
+    {
+      "Name": "SCHED_SP_FOREGROUND",
+      "Profiles": [
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "SCHED_SP_TOP_APP",
+      "Profiles": [
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "SCHED_SP_SYSTEM",
+      "Profiles": [
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "SCHED_SP_RT_APP",
+      "Profiles": [
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "CPUSET_SP_DEFAULT",
+      "Profiles": [
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "CPUSET_SP_BACKGROUND",
+      "Profiles": [
+        "ProcessCapacityLow",
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "CPUSET_SP_FOREGROUND",
+      "Profiles": [
+        "ProcessCapacityHigh",
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "CPUSET_SP_TOP_APP",
+      "Profiles": [
+        "ProcessCapacityMax",
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "CPUSET_SP_SYSTEM",
+      "Profiles": [
+        "TimerSlackNormal"
+      ]
+    },
+    {
+      "Name": "CPUSET_SP_RESTRICTED",
+      "Profiles": [
+        "ServiceCapacityRestricted",
+        "TimerSlackNormal"
+      ]
+    }
+  ]
+}

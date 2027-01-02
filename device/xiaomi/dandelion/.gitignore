@@ -1,0 +1,7 @@
+prebuilt/kernel/
+prebuilt/dtb/
+prebuilt/dtbo.img
+prebuilt/modules/
+prebuilt/libcamera/
+__pycache__/
+*.pyc

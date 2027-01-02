@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# ueventd rules for dandelion 7.3.8 nodes (verified DAC owners/modes on Android 13)
+
+# Wi-Fi WMT power control (/dev/wmtWifi) -> wifi user (1010)
+/dev/wmtWifi               0660   wifi    wifi
+/dev/wmtWifi               0660   root    wifi
+
+# Camera subdevices (hi1337, gc5035, VCM CN3927AF) and video nodes -> cameraserver (1047)
+/dev/seninf                0660   cameraserver cameraserver
+/dev/v4l-subdev*           0660   cameraserver cameraserver
+/dev/video*                0660   cameraserver cameraserver
+/dev/media*                0660   cameraserver cameraserver
+
+# Backlight -> system (1000)
+/dev/sysfs                                 0666   root root
+
+# Torch / flashlight LED sysfs handled in init rules; USB / binder nodes stay default
+/dev/dri/*                 0666   system  graphics
+/dev/pvr_sync              0666   system  graphics
+/dev/stpgps                0660   root    root
+/dev/radio0                0600   root    root

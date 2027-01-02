@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# GC5035 (Redmi 9A / dandelion front camera) tuning for libcamera ipa_simple
+# (software ISP, mode: cpu).
+#
+# Status: CONSERVATIVE DRAFT derived offline.  No stock GC5035 3A/NVRAM tuning
+# blob was available in this workspace (the extracted vendor tuning libraries
+# are hynix_hi1337_* only), so only generic GalaxyCore/MTK defaults are used
+# and every uncertain value is marked "TO BE CALIBRATED ON DEVICE".
+#
+# Facts used:
+#   - Stock libcam.halsensor.so static metadata for GC_GC5035_I (Unicorn
+#     emulation, see REPORT.md): physical size 2.90 x 2.17 mm, 2592x1944
+#     active array, sensitivity range ISO 100..3200, exposure 100 us .. 200 ms.
+#     There is no u4AETarget / u4MaxGain / OBC value for this sensor in the
+#     available extracts; nothing below should be attributed to stock tuning.
+#   - Analogue gain as implemented by linux gc5035.c: V4L2_CID_ANALOGUE_GAIN
+#     range 64..1024 step 1, value 64 = 1.0x and 1024 = 16.0x.  The kernel maps
+#     the code to reg_gain = code << 2 (256..4096) and loads the stock AGC
+#     coarse table + fine digital gain, quantised to the 0xfc/0x40 register
+#     precision.  CameraSensorHelperGc5035 (camera_sensor_helper.cpp) converts
+#     this 64..1024 scale to libcamera's 1.0..16.0 linear gain.
+#   - With the helper registered, soft_simple.cpp:246-263 derives againMin /
+#     againMax from the V4L2 control range (1.0x / 16.0x) and takes blackLevel
+#     from camHelper_->blackLevel() / 256.
+#
+# Only keys effective in software_isp mode "cpu" are listed.
+#   Adjust: applies only to the GPU/EGL pipeline; harmless here.
+#   Awb: no stock AWB tables decoded -> built-in grey-world defaults.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      # TO BE CALIBRATED ON DEVICE.  16-bit tuning scale (blc.cpp shifts >> 8
+      # to get the 8-bit level).  4096 -> 16 at 8 bit = 64 at 10 bit, the
+      # generic GalaxyCore default already used by libcamera for gc05a2 and
+      # gc08a3 (camera_sensor_helper.cpp:499-521).  It is NOT a measured value
+      # for this unit.  The live pipeline can auto-estimate the black level
+      # ("IPASoftBL Auto-set black level"); capture a dark frame with the
+      # sensor streaming and pin the measured value here afterwards.
+      blackLevel: 4096
+  - Awb:
+      # Built-in grey-world + zone refinement defaults (no stock GC5035 AWB
+      # NVRAM was extracted; values unverified).
+  - Adjust:
+  - Agc:
+      # Generic MTK AE target, same as the rear hi1337.yaml baseline:
+      # 50/255 = 0.19607843.  Not a calibrated GC5035 value.
+      target: 0.19607843
+      # 240/255 = 0.94117647, same generic over-exposure threshold as rear.
+      highlightLevel: 0.94117647
+      # = V4L2 GAIN_MAX (1024) / 64 = 16.0x; also what the helper yields.
+      againMax: 16.0
+      # Smallest analog gain step the sensor can program: V4L2 step 1 code
+      # = 1/64x = 0.015625 (finer than the rear HI1337 1/16x step).
+      againStep: 0.015625
+      # Left at libcamera defaults: tolerance 0.08, speed 0.8, maxStep 2.0,
+      # rampFrames 0, settleFrames 6, highlightFraction 0.03, digitalGainMax
+      # 4.0, initialExposureTime 0.02, colorHighlightFraction 0.0.

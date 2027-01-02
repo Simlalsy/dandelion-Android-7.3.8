@@ -1,0 +1,13 @@
+# libcamera Android HAL configuration for dandelion (Redmi 9A).
+---
+cameras:
+  "/base/soc/i2c@11009000/camera_main@20":
+    location: back
+    rotation: 90
+    focal_length: 3.43
+    aperture: 2.2
+  "/base/soc/i2c@11011000/camera_sub@3f":
+    location: front
+    rotation: 270
+    focal_length: 2.23
+    aperture: 2.2

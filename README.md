@@ -59,6 +59,7 @@
 | 指纹识别 | ❌ 无硬件 | 经实机 SPI0 探测（MISO 恒 `0xFF`）与用户确认，本机**未装配 Goodix 指纹模组**（4.19 DT 中的节点属多 SKU 共用模板），正式关闭该项 |
 | 加速度/陀螺仪/光感/距离传感器 | 🚧 未移植 | 原厂 4.19 经 SCP 协处理器私有总线 + Nanohub 固件采样（`ACCELHUB`/`ALSPSHUB`/`NANOHUB_MTK_IPI`），物理芯片不挂在 AP I2C 上；主线 7.3.8 无对应 SCP IPI/Nanohub 栈，`sensorservice` 为 0 传感器。为避免虚标 feature 导致第三方 App 空指针崩溃，已通过独立 `<unavailable-feature>` XML 取消模板继承来的 `sensor.accelerometer`/`sensor.compass` 声明（不动模板原文件，未来 SCP 栈移植后删除该文件即恢复），见 [硬件 Feature 声明对齐报告](Documentation/dandelion/hardware-feature-flags-alignment.md) |
 | Android 音频应用层 | 🚧 未持久启用 | 内核 ALSA 播放与采集硬件通路已做最小安全验证（测后恢复原值、不保存录音）；Android `AudioService` 与持久 Audio HAL 未默认启用 |
+| 自定义 ROM 设备树（AOSP 13 主机编译验证） | 🧪 主机编译验证 | 新增完整 `device/xiaomi/dandelion/` 设备树：5 个原生 OSS HAL（Power AIDL V3/Light V2/Vibrator V2/GNSS V2/Thermal HIDL 2.0）+ 2 个 RRO + AOSP 13 源码直编 Wi-Fi 栈（`wpa_supplicant`/`hostapd`/`libwifi-hal-dandelion-ctrl`/`libwifi-hal-dandelion`/`android.hardware.wifi@1.0-service-dandelion`）+ btlinux 加固蓝牙 HAL + 8 个 GPL 内核配套模块（5.7 MB，vermagic `7.3.8-userxd+`）+ 可复现内核 `Image.gz`/`board.dtb` 预置与闭源 DDK/CONSYS 固件提取边界；在 AOSP 13 `android-13.0.0_r84` 真实主机编译通过 `check-vintf-all`、`bootimage`（67,108,864 B header v2）、`vendorimage` 与 `host_init_verifier`；**尚未把自定义 ROM 刷入真机**；详见 [完整设备树交付报告](Documentation/dandelion/custom-rom-device-tree.md) |
 
 ---
 
@@ -97,6 +98,7 @@ userspace/
   gnss/                             # GNSS 桥源码、PC 辅助解算脚本、固件哈希提取工具与星历工具
   bt/ wifi/ gps/ usb-adb/           # 早期已收录的命令行测试器与 USB FFS ADB 守护脚本
   hardware-features/                # 硬件 feature 声明对齐包（闪光灯/前摄/多点触控与未移植传感器 feature 修正，零改动原模板 XML）
+device/xiaomi/dandelion/            # 完整 Android 13 自定义 ROM 设备树（AOSP 13 主机编译验证，含原生 HAL/连通性源码直编/内核模块安装/离线测试）
 Documentation/dandelion/            # 详细对齐测试报告与分支总览文档
 ```
 
@@ -284,6 +286,7 @@ python3 tools/healthcheck_930.py --json
 - [GNSS 4.19 对齐与室内定位边界专项报告（脱敏版）](Documentation/dandelion/gnss-alignment.md)：固件校验下发、外部 LNA/WMT 供电与桥接自动下电、AIDL v2 HAL 星况回调、室内弱信号与 Android 13 后台 `{bg}` 30 分钟定位节流实测证据及安全前台测试方法。
 - [前置相机 GC5035 对齐专项报告（脱敏版）](Documentation/dandelion/front-camera-gc5035-alignment.md)：GC5035 2-lane 物理端口与 lane 定案、MCLK 26MHz、`vcamd` 1.1V/1.2V 共享轨投票冲突修复、`seninf` PM 连带唤醒解耦、Streams API 路由修复、开机前同步 `insmod` 持久化与真机双摄切换验证数据、待肉眼复核项与 provider 安全运维纪律。
 - [硬件 Feature 声明对齐专项报告（脱敏版）](Documentation/dandelion/hardware-feature-flags-alignment.md)：`SystemConfig` `<unavailable-feature>` 机制源码依据、闪光灯/前摄/10 指多点触控 feature 补齐与传感器虚标取消的原因、真机安装↔回滚↔重装跨重启双向闭环验证数据。
+- [完整类原生 ROM 设备树交付报告](Documentation/dandelion/custom-rom-device-tree.md)：`device/xiaomi/dandelion/` 设备树结构、原生 HAL/Wi-Fi/BT 源码直编、GPL 内核模块、AOSP 13 主机真实构建记录（`check-vintf-all`/`bootimage`/`vendorimage`/`host_init_verifier`）、复现命令与诚实边界清单（未刷真机、音频/RIL/SCP 传感器/GPU DDK 边界）。
 
 ---
 

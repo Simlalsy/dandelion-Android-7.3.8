@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Extra boot-time normalization for verified dandelion 7.3.8 devices.
+
+on property:sys.boot_completed=1
+    exec - root root -- /system/bin/sh /vendor/etc/dandelion/hal-prep.sh

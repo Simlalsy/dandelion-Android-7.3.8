@@ -1,0 +1,17 @@
+# Android fstab for dandelion (MT6765) on Linux 7.3.8
+# All by-name paths verified present on real phone under /dev/block/by-name/ and
+# /dev/block/platform/soc/11230000.mmc/by-name/ (there is NO /dev/block/bootdevice/ on this device tree).
+# Dynamic partitions in super (group main)
+system                  /system        ext4  ro                                                                                                                       wait,logical,first_stage_mount
+vendor                  /vendor        ext4  ro                                                                                                                       wait,logical,first_stage_mount
+product                 /product       ext4  ro                                                                                                                       wait,logical,first_stage_mount
+system_ext              /system_ext    ext4  ro                                                                                                                       wait,logical,first_stage_mount
+
+# Physical metadata / cache / data (partitions verified on /dev/block/by-name/: metadata=p14, cache=p40, userdata=p41)
+/dev/block/by-name/metadata  /metadata  ext4  noatime,nosuid,nodev                                                                                                     wait,formattable,first_stage_mount
+/dev/block/by-name/cache     /cache     ext4  noatime,nosuid,nodev,noauto_da_alloc                                                                                     wait,formattable
+/dev/block/by-name/userdata  /data      f2fs  noatime,nosuid,nodev,nodiscard,flush_merge,reserve_root=134217,resgid=1065,alloc_mode=reuse,fsync_mode=nobarrier  wait,check,formattable,quota,reservedsize=128M,checkpoint=fs
+
+# External microSD card (vold mounts exFAT via kernel CONFIG_EXFAT_FS=y + CONFIG_NLS_UTF8=y;
+# exact verified sysfs block path from real phone `dumpsys mount` / `fstab.redroid`)
+/devices/platform/soc/11240000.mmc/mmc_host/mmc1/*/block/mmcblk1  auto  vfat  defaults  voldmanaged=sdcard1:auto,encryptable=userdata

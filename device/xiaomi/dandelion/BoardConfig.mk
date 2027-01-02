@@ -103,10 +103,9 @@ BOARD_CACHEIMAGE_PARTITION_SIZE := 452984832
 
 # VINTF / Treble
 BOARD_VNDK_VERSION := current
+# Root manifest.xml declares android.hardware.camera.provider@2.4::ICameraProvider/legacy/0
+# (do not also merge prebuilt/libcamera/dandelion-camera.xml, which would duplicate the HAL entry).
 DEVICE_MANIFEST_FILE := $(DEVICE_PATH)/manifest.xml
-ifneq ($(wildcard $(DEVICE_PATH)/prebuilt/libcamera/dandelion-camera.xml),)
-DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/prebuilt/libcamera/dandelion-camera.xml
-endif
 
 # Verified boot (unlocked bootloader custom ROM profile; verification flags disabled)
 BOARD_AVB_ENABLE := true

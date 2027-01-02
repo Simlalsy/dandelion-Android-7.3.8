@@ -39,4 +39,7 @@ try_load gc5035
 for n in /dev/seninf /dev/v4l-subdev* /dev/video*; do
     [ -e "$n" ] && { chown 1047 1047 "$n" 2>/dev/null; chmod 0660 "$n" 2>/dev/null; }
 done
+for n in /dev/media* /dev/dma_heap/*; do
+    [ -e "$n" ] && { chown 0 1047 "$n" 2>/dev/null; chmod 0660 "$n" 2>/dev/null; }
+done
 exit 0

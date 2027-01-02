@@ -32,6 +32,8 @@ PRODUCT_PACKAGES += \
     zz930-vibrator-service \
     zz930-thermal-service \
     android.hardware.health-service.example \
+    android.hardware.camera.provider@2.4-service_64 \
+    android.hardware.camera.provider@2.4-impl \
     wpa_supplicant \
     hostapd \
     libwifi-hal-dandelion \
@@ -116,11 +118,12 @@ ifneq ($(wildcard vendor/xiaomi/dandelion/dandelion-vendor.mk),)
 $(call inherit-product, vendor/xiaomi/dandelion/dandelion-vendor.mk)
 endif
 
-# Optional OSS libcamera prebuilt install (populated by scripts/install-libcamera-hal.py)
-# VINTF fragment merged via DEVICE_MANIFEST_FILE (never PRODUCT_COPY_FILES into etc/vintf).
+# Optional OSS libcamera prebuilt install (populated by scripts/install-libcamera-hal.py).
+# AOSP camera provider service (built above) loads the module via hw_get_module() using
+# ro.hardware.camera=libcamera -> /vendor/lib64/hw/camera.libcamera.so.
 ifneq ($(wildcard $(DEVICE_PATH)/prebuilt/libcamera/camera.redroid.so),)
 PRODUCT_COPY_FILES += \
-    $(DEVICE_PATH)/prebuilt/libcamera/camera.redroid.so:$(TARGET_COPY_OUT_VENDOR)/lib64/hw/camera.redroid.so \
+    $(DEVICE_PATH)/prebuilt/libcamera/camera.redroid.so:$(TARGET_COPY_OUT_VENDOR)/lib64/hw/camera.libcamera.so \
     $(DEVICE_PATH)/prebuilt/libcamera/libcamera.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libcamera.so \
     $(DEVICE_PATH)/prebuilt/libcamera/libcamera-base.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libcamera-base.so \
     $(DEVICE_PATH)/prebuilt/libcamera/ipa/ipa_soft_simple.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libcamera/ipa/ipa_soft_simple.so

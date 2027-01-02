@@ -25,6 +25,11 @@ for n in /dev/seninf /dev/v4l-subdev* /dev/video*; do
     [ -e "$n" ] && { chown 1047 1047 "$n" 2>/dev/null; chmod 0660 "$n" 2>/dev/null; }
 done
 
+# Media controller + dma-heap nodes -> cameraserver (libcamera opens /dev/media0 and /dev/dma_heap/system)
+for n in /dev/media* /dev/dma_heap/*; do
+    [ -e "$n" ] && { chown 0 1047 "$n" 2>/dev/null; chmod 0660 "$n" 2>/dev/null; }
+done
+
 # Bluetooth address file: persistent per-device locally administered unicast MAC (root 0644)
 # Bind-mounted over placeholder so read-only vendor is untouched and O_NOFOLLOW/S_ISREG checks pass.
 BT_VENDOR_FILE=/vendor/etc/bluetooth/dandelion.bdaddr

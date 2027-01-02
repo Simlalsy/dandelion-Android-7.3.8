@@ -19,6 +19,7 @@ REQUIRED_VENDOR_FILES = [
     "bin/hw/hostapd",
     "bin/hw/android.hardware.wifi@1.0-service-dandelion",
     "bin/hw/android.hardware.bluetooth@1.1-service-dandelion",
+    "bin/hw/android.hardware.camera.provider@2.4-service_64",
     "bin/zz930-power-service",
     "bin/zz930-lights-service",
     "bin/zz930-gnss-service",
@@ -26,6 +27,7 @@ REQUIRED_VENDOR_FILES = [
     "bin/zz930-thermal-service",
     "lib64/libwifi-hal-dandelion.so",
     "lib64/libwifi-hal-dandelion-ctrl.so",
+    "lib64/hw/android.hardware.camera.provider@2.4-impl.so",
     "etc/wifi/wpa_supplicant.conf",
     "etc/wifi/vendor_hals/libwifi-hal-dandelion.xml",
     "etc/bluetooth/dandelion.bdaddr",
@@ -73,14 +75,11 @@ def main() -> int:
             errors.append(f"missing {vendor / rel}")
 
     # Check ELF binaries among expected paths that should be native code
-    for rel in REQUIRED_VENDOR_FILES[:9]:
-        p = vendor / rel
-        if p.is_file() and not is_aarch64_elf(p):
-            errors.append(f"not a 64-bit AArch64 ELF: {rel}")
-    for rel in ("lib64/libwifi-hal-dandelion.so", "lib64/libwifi-hal-dandelion-ctrl.so"):
-        p = vendor / rel
-        if p.is_file() and not is_aarch64_elf(p):
-            errors.append(f"not a 64-bit AArch64 ELF: {rel}")
+    for rel in REQUIRED_VENDOR_FILES:
+        if rel.startswith("bin/") or rel.endswith(".so"):
+            p = vendor / rel
+            if p.is_file() and not is_aarch64_elf(p):
+                errors.append(f"not a 64-bit AArch64 ELF: {rel}")
 
     # GPL companion kernel modules installed from prebuilt/modules
     for name in EXPECTED_MODULES:

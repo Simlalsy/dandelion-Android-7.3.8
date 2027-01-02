@@ -40,7 +40,7 @@
    - `hal/bt-btlinux/`：从 AOSP 13 r84 `packages/modules/Bluetooth/system/vendor_libs/linux/interface/{bluetooth_hci.cc,bluetooth_hci.h,service.cc}`（脚本硬编码校验 SHA-256 `7fd64885...`/`ac083357...`/`13e72aa1...`）按 `userspace/hal/bt-btlinux/build.py` 相同锚点替换为 `bt_data.cpp`/`btlinux_data.inc` 加固实现（mgmt socket 四阶段 + 用户通道 + `configureRpcThreadpool(4,true)`）
    - `--check` 模式在真实 AOSP 树上重放补丁/overlay 并逐字节比对，输出 `CONNECTIVITY_SOURCES_CHECK_OK (24 files)`。
 4. **同步一致性**：`scripts/sync_device_tree.py --check` 校验 21 个从 `userspace/` 同步的 HAL 源码、配置、补丁、bt_data 与规范源逐字节一致（`VERIFIED 21 files`）。
-5. **闭源边界**（`proprietary-files.txt` + `scripts/make-vendor-tree.py`）：PowerVR DDK `.ko`/用户态 `.so`/`rgx.fw`/`rgx.sh` 与 MTK CONSYS 固件 `BT_FW.cfg`、`WIFI_RAM_CODE_soc1_0_1_1.bin`、`WMT_SOC.cfg`、`soc1_0_*.bin` 需从使用者自有设备提取；不提交到公开仓库。
+5. **闭源边界**（`proprietary-files.txt` + `scripts/make-vendor-tree.py`）：PowerVR DDK `.ko`/用户态 `.so`/`rgx.fw`/`rgx.sh` 与 MTK CONSYS 固件 `BT_FW.cfg`、`WIFI_RAM_CODE_soc1_0_1_1.bin`、`WMT_SOC.cfg`、`soc1_0_*.bin` 需从使用者自有设备提取；不提交到公开仓库。清单共 40 项已对真机只读核验全部存在且无重复；`make-vendor-tree.py` 默认模式遇到缺失文件返回非 0（可用 `--allow-missing` 显式跳过），并拒绝重复目标路径。
 
 ## 4. 主机真实编译验证（AOSP 13 `android-13.0.0_r84`，`OUT_DIR=/home/builder/aosp-out-dt`）
 

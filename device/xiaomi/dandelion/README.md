@@ -110,7 +110,7 @@ python3 device/xiaomi/dandelion/scripts/verify_vendor_artifacts.py \
 需要由脚本/vendor 树安装或外部组件提供（不在纯 AOSP 源码内，未在 `PRODUCT_PACKAGES` 硬编码，保证纯 AOSP 主机构建通过）：
 1. **PowerVR GE8320 GPU DDK（闭源用户态 + 内核模块）**：必须从用户自己设备/固件提取（闭源版权，不入库）：
    - 内核模块：`pvrsrvkm.ko`、`pvr7_compat.ko`（必须与 `7.3.8-userxd+ SMP preempt mod_unload aarch64`、锁内核 `LOCKDEP=y` ABI 一致；加载参数 `pvr_apm=0 pvr_rate_mhz=390`）。
-   - 用户态库：`libIMGegl.so`、`libGLESv1_CM_mtk.so`/`libGLESv2_mtk.so`/`libEGL_mtk.so`、`libPVRMtkutils.so`、`libsrv_um.so`、`libged.so`、`libgpud.so`、`libgralloc_extra.so`、`libgralloc_metadata.so`、`libion_mtk.so`、`libion_ulit.so`、`libmpvr.so` 以及 `gralloc.rogue.so`、`libdrm.so`（32 位 `vendor/lib` 与 64 位 `vendor/lib64`），固件 `rgx.fw`/`rgx.sh`（如有）。
+   - 用户态库：`libIMGegl.so`、`libGLESv1_CM_mtk.so`/`libGLESv2_mtk.so`/`libEGL_mtk.so`、`libPVRMtkutils.so`、`libsrv_um.so`、`libged.so`、`libgpud.so`、`libgralloc_extra.so`、`libgralloc_metadata.so`、`libion_mtk.so`、`libion_ulit.so`、`libmpvr.so` 以及 `gralloc.rogue.so`、`libdrm.so`（64 位 `vendor/lib64` 与真机存在的 32 位兼容库 `vendor/lib`；本机实测 32 位 `libmpvr.so` 不存在，已从清单移除），固件 `rgx.fw`/`rgx.sh`（如有）。
    - 本仓库 `proprietary-files.txt` 给出路径清单，配套 `scripts/make-vendor-tree.py` 可由本地提取目录生成 `vendor/xiaomi/dandelion/` 预置模块树；未生成时 `device.mk` 自动跳过 vendor include。
 2. **Wi-Fi / 蓝牙（全部开源，已改为设备树内源码直编，不再依赖 `prebuilt/connectivity` 预编译拷贝）**：
    - **Wi-Fi**：
@@ -122,7 +122,7 @@ python3 device/xiaomi/dandelion/scripts/verify_vendor_artifacts.py \
    - **蓝牙**：
      - `android.hardware.bluetooth@1.1-service-dandelion`（`cc_binary`）：基于 AOSP `vendor_libs/linux/interface` 的 btlinux，经 `scripts/prepare_connectivity_sources.py` 按精确上游 SHA 校验后替换为加固实现（mgmt socket 四阶段配置 + 用户通道、`configureRpcThreadpool(4,true)`、全局生命周期互斥），源码 `hal/bt-btlinux/` 源自 `userspace/hal/bt-btlinux/`。
      - 蓝牙地址：`/vendor/etc/bluetooth/dandelion.bdaddr` 打包的是 17 字节占位符 `02:00:00:00:00:01`；首次启动在 `post-fs-data`（`hal-prep.sh`，早于 `class_start hal`/`main`）用本机信息 + 首次随机熵生成持久 `02:xx:xx:xx:xx:xx` 本地管理单播 MAC 到 `/data/vendor/bluetooth/dandelion.bdaddr`（root:root 0644），再 `mount -o bind` 覆盖到 `/vendor/etc/bluetooth/dandelion.bdaddr`（满足 `O_NOFOLLOW`/`S_ISREG`/`st_uid==0`/非组写检查）。**不在仓库或镜像里写死任何真机 MAC**。
-   - **芯片固件与 GPU 闭源 blob**：MTK CONSYS Wi-Fi/BT 固件（`/vendor/firmware/{BT_FW.cfg,WIFI_RAM_CODE_soc1_0_1_1.bin,WMT_SOC.cfg,soc1_0_*}`）与 PowerVR DDK `.ko`/`.so`/`rgx.fw` 属闭源，列入 `proprietary-files.txt`，由用户从自己设备用 `scripts/make-vendor-tree.py` 提取到 `vendor/xiaomi/dandelion/`（不入库）；`/vendor/lib64/libwpa_client.so` 仅 Redroid/旧方案提取用，原生 AOSP 构建不依赖。
+   - **芯片固件与 GPU 闭源 blob**：MTK CONSYS Wi-Fi/BT 固件（`/vendor/firmware/{BT_FW.cfg,WIFI_RAM_CODE_soc1_0_1_1.bin,WMT_SOC.cfg,soc1_0_*}`）与 PowerVR DDK `.ko`/`.so`/`rgx.fw` 属闭源，列入 `proprietary-files.txt`，由用户从自己设备用 `scripts/make-vendor-tree.py` 提取到 `vendor/xiaomi/dandelion/`（不入库）；原生 AOSP 构建使用源码直编的 `wpa_supplicant`/`hostapd`，不依赖 `libwpa_client.so`。
    - 旧的 `scripts/install-connectivity-hal.py` 保留用于 Redroid/从已编好 ROM 收集产物，**原生设备树构建不需要运行它**。
 3. **相机 OSS libcamera HAL**：使用 `userspace/hal/camera/` 的补丁/构建脚本（`build_libcamera.sh`）在独立 `DAND_WORK` 干净构建后，把产物放入 `device/xiaomi/dandelion/prebuilt/libcamera/`（脚本会自动打包 `camera.redroid.so`、`libcamera.so`、`libcamera-base.so`、`ipa_soft_simple.so` 与 VINTF `dandelion-camera.xml`）。`libcamera` YAML、`camera_hal.yaml`（后摄 rotation 90、前摄 270）与 `ipa` 参数 YAML 均已随设备树安装。
 4. **音频**：当前 7.3.8 验证版未把音频 Android HAL 持久启用（内核 ALSA 最小通路曾验证，用户睡觉期保持零声音），`audio`/`audio.effect` HIDL 7.0 仅在 VINTF manifest 声明以通过 `check-vintf-all`（框架兼容矩阵要求），但本设备树不包含对应 Audio HAL 可执行服务，刷机后音频功能不可用，需自行接入验证过的音频 HAL/MTK 音频 vendor 配置。

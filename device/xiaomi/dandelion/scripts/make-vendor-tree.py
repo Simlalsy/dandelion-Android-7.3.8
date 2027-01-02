@@ -38,6 +38,11 @@ def parse_list(path: Path):
         if not (src.startswith("/vendor/") and dst.startswith("/vendor/")) or not (parts_ok(src) and parts_ok(dst)):
             raise SystemExit(f"Only clean /vendor/ paths (no ..) are supported, got: {line}")
         entries.append((src, dst))
+    seen = set()
+    for _src, _dst in entries:
+        if _dst in seen:
+            raise SystemExit(f"duplicate proprietary destination: {_dst}")
+        seen.add(_dst)
     return entries
 
 
@@ -79,7 +84,12 @@ def main() -> int:
         copied.append((rel.as_posix(), dst))
 
     if missing and not args.allow_missing:
-        print(f"WARNING: {len(missing)} files not found (pass --allow-missing to skip):", file=sys.stderr)
+        print(f"ERROR: {len(missing)} files not found (pass --allow-missing to skip):", file=sys.stderr)
+        for m in missing:
+            print("  MISSING", m, file=sys.stderr)
+        return 1
+    if missing and args.allow_missing:
+        print(f"WARNING: {len(missing)} optional files skipped (--allow-missing):", file=sys.stderr)
         for m in missing:
             print("  MISSING", m, file=sys.stderr)
 

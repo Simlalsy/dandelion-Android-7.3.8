@@ -107,9 +107,15 @@ class DeviceTreeToolsTests(unittest.TestCase):
         self.assertTrue((outdir / "BoardConfigVendor.mk").is_file())
         self.assertTrue((outdir / "proprietary/vendor/lib/modules/pvrsrvkm.ko").is_file())
 
-        # Strict mode (without --allow-missing) still generates tree and warns
+        # Strict mode (without --allow-missing) must fail on missing entries
         self.run_script("scripts/make-vendor-tree.py", "--list", listf,
-                        "--from-dir", froot, "--out-dir", outdir, expect_rc=0)
+                        "--from-dir", froot, "--out-dir", outdir, expect_rc=1)
+
+        # Duplicate destination entries must be rejected
+        dupf = self.tmp / "prop_dup.txt"
+        dupf.write_text("/vendor/firmware/rgx.fw\n/vendor/firmware/rgx.fw\n")
+        self.run_script("scripts/make-vendor-tree.py", "--list", dupf,
+                        "--from-dir", froot, "--out-dir", outdir, expect_rc=1)
 
     def test_install_libcamera_and_connectivity(self):
         ld = self.tmp / "libs"
